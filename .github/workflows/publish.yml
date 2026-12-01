@@ -970,9 +970,10 @@ jobs:
           RELEASE_VERSION: ${{ steps.bump.outputs.release_version }}
         run: |
           set -euo pipefail
-          DRY=""
+          dry_flags=()
           if [ "${{ github.event.inputs.dry_run }}" = "true" ]; then
-            DRY="--dry-run"
+            # Dry runs leave the release version bump uncommitted.
+            dry_flags=(--dry-run --allow-dirty)
           fi
           VER="$RELEASE_VERSION"
 
@@ -981,20 +982,30 @@ jobs:
           # `index.crates.io` shards by first-two/second-two of the crate
           # name (`re/la/relayburn-sdk`).
           sdk_published=$(curl -sf "https://index.crates.io/re/la/relayburn-sdk" 2>/dev/null \
-            | grep -c "\"vers\":\"$VER\"" || true)
+            | grep -Fc "\"vers\":\"$VER\"" || true)
+          if [ "${#dry_flags[@]}" -gt 0 ] && [ "$sdk_published" = "0" ]; then
+            cli_published=$(curl -sf "https://index.crates.io/re/la/relayburn-cli" 2>/dev/null \
+              | grep -Fc "\"vers\":\"$VER\"" || true)
+            if [ "$cli_published" = "0" ]; then
+              # Cargo verifies the CLI against the packaged SDK from this run.
+              cargo publish -p relayburn-sdk -p relayburn-cli "${dry_flags[@]}"
+              exit 0
+            fi
+          fi
+
           if [ "$sdk_published" = "0" ]; then
-            cargo publish -p relayburn-sdk $DRY
+            cargo publish -p relayburn-sdk "${dry_flags[@]}"
           else
             echo "relayburn-sdk@$VER already on crates.io — skipping"
           fi
 
           # Wait for the new SDK version to land in the sparse index so
           # the CLI's dep resolution sees it.
-          if [ -z "$DRY" ] && [ "$sdk_published" = "0" ]; then
+          if [ "${#dry_flags[@]}" -eq 0 ] && [ "$sdk_published" = "0" ]; then
             found=0
             for i in $(seq 1 30); do
               if curl -sf "https://index.crates.io/re/la/relayburn-sdk" \
-                 | grep -q "\"vers\":\"$VER\""; then
+                 | grep -F "\"vers\":\"$VER\"" > /dev/null; then
                 echo "relayburn-sdk@$VER visible in index"
                 found=1
                 break
@@ -1009,9 +1020,9 @@ jobs:
           fi
 
           cli_published=$(curl -sf "https://index.crates.io/re/la/relayburn-cli" 2>/dev/null \
-            | grep -c "\"vers\":\"$VER\"" || true)
+            | grep -Fc "\"vers\":\"$VER\"" || true)
           if [ "$cli_published" = "0" ]; then
-            cargo publish -p relayburn-cli $DRY
+            cargo publish -p relayburn-cli "${dry_flags[@]}"
           else
             echo "relayburn-cli@$VER already on crates.io — skipping"
           fi
@@ -1267,6 +1278,15 @@ jobs:
             echo "==> Publishing $TARBALL $COMMON_FLAGS"
             npm publish "$TARBALL" $COMMON_FLAGS
           done
+
+      - name: Upload dry-run SDK tarballs
+        if: ${{ github.event.inputs.dry_run == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: relayburn-sdk-npm-dry-run
+          path: ${{ runner.temp }}/packs/relayburn-sdk-*.tgz
+          if-no-files-found: error
+          retention-days: 7
 
       # npm's OIDC publisher can return success while the registry still says
       # a package is being processed. Do not regenerate the lockfile until all
