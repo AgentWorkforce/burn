@@ -1236,7 +1236,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
 name = "relayburn-cli"
-version = "5.0.0"
+version = "5.0.0-next.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1264,7 +1264,7 @@ dependencies = [
 
 [[package]]
 name = "relayburn-sdk"
-version = "5.0.0"
+version = "5.0.0-next.0"
 dependencies = [
  "ai-hist",
  "anyhow",
@@ -1286,7 +1286,7 @@ dependencies = [
 
 [[package]]
 name = "relayburn-sdk-node"
-version = "5.0.0"
+version = "5.0.0-next.0"
 dependencies = [
  "anyhow",
  "napi",
@@ -1301,7 +1301,7 @@ dependencies = [
 
 [[package]]
 name = "relayburn-test-seal"
-version = "5.0.0"
+version = "5.0.0-next.0"
 dependencies = [
  "ctor",
 ]
