@@ -25,6 +25,9 @@ options and token counts, and the new sources can change your totals.
   first ingest after upgrading, Burn checks for requests without a matching
   turn and reads those sessions again from relayhistory. Recovery requires
   the corresponding source evidence. No manual reset is necessary.
+- **Message ranges are indexed.** The first open builds an index on turn
+  message IDs. Large ledgers may take longer to open once and use some
+  additional disk space. The stored records keep their existing format.
 - **Delegated work rolls up to its parent project.** The next ingest also checks
   previously imported sidecars and sessions with an inherited project key. It
   updates project attribution when the store still holds the evidence.

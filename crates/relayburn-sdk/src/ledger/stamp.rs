@@ -107,6 +107,12 @@ struct MessageSpan {
 }
 
 impl MessageSpan {
+    const ENDPOINTS: &str = "SELECT a.source, a.session_id, a.rowid, b.rowid
+         FROM turns a JOIN turns b USING (source, session_id)
+         WHERE a.message_id = ?1 AND b.message_id = ?2
+           AND (?3 IS NULL OR a.session_id = ?3)
+         LIMIT 2";
+
     fn resolve(
         conn: &rusqlite::Connection,
         session: Option<&str>,
@@ -116,13 +122,7 @@ impl MessageSpan {
         // For one-sided ranges, look up the single endpoint on both sides.
         // Both IDs must identify exactly one common session, even when the
         // caller didn't supply a session filter. Never guess when ambiguous.
-        let mut stmt = conn.prepare_cached(
-            "SELECT a.source, a.session_id, a.rowid, b.rowid
-             FROM turns a JOIN turns b USING (source, session_id)
-             WHERE a.message_id = ?1 AND b.message_id = ?2
-               AND (?3 IS NULL OR a.session_id = ?3)
-             LIMIT 2",
-        )?;
+        let mut stmt = conn.prepare_cached(Self::ENDPOINTS)?;
         let mut rows = stmt.query(rusqlite::params![from.or(to), to.or(from), session])?;
         let Some(row) = rows.next()? else {
             return Ok(None);
@@ -186,9 +186,14 @@ impl ResolvedStamp {
     }
 }
 
-/// Use the same endpoint resolution and inclusive filters as a ledger read.
-/// An identical selector also needs stable order on a stamps-only restore,
-/// before its turns are available.
+fn ends_before(a: &StampSelector, b: &StampSelector) -> bool {
+    let end = a.range.as_ref().and_then(|r| r.to_ts.as_ref());
+    let start = b.range.as_ref().and_then(|r| r.from_ts.as_ref());
+    end.zip(start).is_some_and(|(end, start)| end < start)
+}
+
+/// Preserve order whenever two selectors might address a common turn,
+/// including a message that has yet to arrive in a partially read session.
 pub(super) fn share_turn(
     conn: &rusqlite::Connection,
     a: &Stamp,
@@ -205,32 +210,40 @@ pub(super) fn share_turn(
     {
         return Ok(false);
     }
+    if ends_before(&a.selector, &b.selector) || ends_before(&b.selector, &a.selector) {
+        return Ok(false);
+    }
+    let pair = ResolvedStamp::prepare(conn, vec![a.clone(), b.clone()])?;
+    let [left, right] = pair.as_slice() else {
+        // An unresolved endpoint is not evidence of disjoint ranges.
+        return Ok(true);
+    };
+    if let (Some(x), Some(y)) = (&left.span, &right.span) {
+        if (&x.source, &x.session) != (&y.source, &y.session) {
+            return Ok(false);
+        }
+    }
+    let spans = [left.span.as_ref(), right.span.as_ref()];
     let session = a
         .selector
         .session_id
         .as_ref()
         .or(b.selector.session_id.as_ref());
-    // A stamps-only backup can be restored before its session. Preserve
-    // file order until there are turns on which to resolve the selectors.
-    if conn.query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE ?1 IS NULL OR session_id = ?1)",
-        [session],
-        |row| row.get::<_, bool>(0),
-    )? {
-        return Ok(true);
+    if let Some(id) = session {
+        if spans.iter().flatten().any(|span| &span.session != id) {
+            return Ok(false);
+        }
     }
-    let pair = ResolvedStamp::prepare(conn, vec![a.clone(), b.clone()])?;
-    let [left, right] = pair.as_slice() else {
-        return Ok(false);
+    // Only an upper message endpoint closes the set of possible rowids.
+    // Without one, an appended message can still satisfy both selectors.
+    let Some(span) = spans
+        .into_iter()
+        .flatten()
+        .find(|s| s.rows.end() != &i64::MAX)
+    else {
+        return Ok(true);
     };
-    // One message span is enough to bound the SQL scan. Check the full
-    // intersection (including source, session and timestamps) on each row.
-    let bounds = left
-        .span
-        .as_ref()
-        .or(right.span.as_ref())
-        .map(|span| span.rows.clone())
-        .unwrap_or(i64::MIN..=i64::MAX);
+    let bounds = &span.rows;
     let mut stmt = conn.prepare_cached(
         "SELECT rowid, record_json FROM turns WHERE rowid BETWEEN ?1 AND ?2
          AND (?3 IS NULL OR session_id = ?3)",

@@ -372,22 +372,25 @@ fn new_stamp_in_another_session_preserves_a_live_override() {
 
 #[test]
 fn a_stamps_only_restore_preserves_order_until_the_session_is_ingested() {
-    let tmp = TempDir::new().unwrap();
-    let home = tmp.path();
     let b = STAMP.replace("child", "B");
     let a = STAMP
         .replace("child", "A")
         .replace(r#""sessionId":"a""#, r#""messageId":"one""#);
-    fs::write(home.join("ledger.jsonl"), &b).unwrap();
-    drop(open(home).unwrap());
-    newer_snapshot(home, format!("{a}\n{b}"));
-    let mut ledger = open(home).unwrap();
     let envelope: serde_json::Value =
         serde_json::from_str(&turn_envelope_line("a", "one", 1)).unwrap();
     let turn = serde_json::from_value(envelope["record"].clone()).unwrap();
-    ledger.append_turns(&[turn]).unwrap();
-    let rows = ledger.query_turns(&Query::default()).unwrap();
-    assert_eq!(rows[0].enrichment["agentId"], "B");
+    for prefix in [String::new(), turn_envelope_line("a", "previous", 5)] {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        fs::write(home.join("ledger.jsonl"), format!("{prefix}\n{b}")).unwrap();
+        drop(open(home).unwrap());
+        newer_snapshot(home, format!("{a}\n{b}"));
+        let mut ledger = open(home).unwrap();
+        ledger.append_turns(std::slice::from_ref(&turn)).unwrap();
+        let rows = ledger.query_turns(&Query::default()).unwrap();
+        let later = rows.iter().find(|r| r.turn.message_id == "one").unwrap();
+        assert_eq!(later.enrichment["agentId"], "B");
+    }
 }
 
 #[test]

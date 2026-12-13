@@ -44,6 +44,72 @@ fn matching(ledger: &Ledger, key: &str) -> Vec<String> {
 }
 
 #[test]
+fn reopening_an_existing_ledger_indexes_message_endpoints() {
+    let tmp = TempDir::new().unwrap();
+    let mut ledger = open(&tmp);
+    ledger
+        .append_turns(&[make_turn("s", "first", "1"), make_turn("s", "last", "2")])
+        .unwrap();
+    ledger
+        .conns
+        .burn
+        .execute_batch("DROP INDEX IF EXISTS idx_turns_message")
+        .unwrap();
+    drop(ledger);
+
+    let ledger = open(&tmp);
+    let sql = format!("EXPLAIN QUERY PLAN {}", MessageSpan::ENDPOINTS);
+    let mut stmt = ledger.conns.burn.prepare(&sql).unwrap();
+    let details = stmt
+        .query_map(rusqlite::params!["first", "last", None::<&str>], |r| {
+            r.get::<_, String>(3)
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        details
+            .iter()
+            .any(|line| line.contains("idx_turns_message")),
+        "{details:?}"
+    );
+    assert!(
+        !details.iter().any(|line| line.starts_with("SCAN ")),
+        "{details:?}"
+    );
+}
+
+#[test]
+fn overlap_checks_include_ties_and_future_messages_but_exclude_distinct_sessions() {
+    let tmp = TempDir::new().unwrap();
+    let mut ledger = open(&tmp);
+    ledger
+        .append_turns(&[make_turn("s", "one", "1"), make_turn("t", "other", "1")])
+        .unwrap();
+    let overlaps = |a: &Stamp, b: &Stamp| share_turn(&ledger.conns.burn, a, b).unwrap();
+    let mut first = range_stamp("a", None, Some("one"), None);
+    let mut other = range_stamp("b", None, Some("other"), None);
+    assert!(!overlaps(&first, &other));
+    other.selector.session_id = Some("t".into());
+    other.selector.range = None;
+    assert!(!overlaps(&first, &other));
+    other.selector.session_id = Some("s".into());
+    assert!(overlaps(&first, &other));
+    let missing = range_stamp("future", None, Some("unseen"), Some("later"));
+    assert!(overlaps(&missing, &other));
+
+    first.selector.range.as_mut().unwrap().to_ts = Some("2".into());
+    for (start, expected) in [("1", true), ("2", true), ("3", false)] {
+        other.selector.range = Some(MessageRange {
+            from_ts: Some(start.into()),
+            ..Default::default()
+        });
+        assert_eq!(overlaps(&first, &other), expected);
+        assert_eq!(overlaps(&other, &first), expected);
+    }
+}
+
+#[test]
 fn ranges_are_inclusive_in_session_order_even_across_timestamp_ties_and_filter_windows() {
     let tmp = TempDir::new().unwrap();
     let mut ledger = open(&tmp);
