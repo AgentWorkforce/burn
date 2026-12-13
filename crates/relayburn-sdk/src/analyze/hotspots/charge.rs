@@ -5,6 +5,27 @@
 use super::ToolAttribution;
 use crate::analyze::cost::CostBreakdown;
 use crate::reader::TurnRecord;
+use std::collections::{HashMap, HashSet};
+
+pub(super) fn project(turn: &TurnRecord) -> &str {
+    turn.project_key
+        .as_deref()
+        .or(turn.project.as_deref())
+        .unwrap_or("(unknown project)")
+}
+
+/// A measured zero is still size evidence. A project with no measured
+/// result keeps its own even split, regardless of who paid for the call.
+pub(super) fn sized_projects<'a>(
+    turns: &[&'a TurnRecord],
+    sizes: &HashMap<String, u64>,
+) -> HashSet<&'a str> {
+    turns
+        .iter()
+        .filter(|t| t.tool_calls.iter().any(|c| sizes.contains_key(&c.id)))
+        .map(|turn| project(turn))
+        .collect()
+}
 
 /// Charge `pending` tool results to `turn`, which paid for them as new
 /// content. Tokens are attributed whether or not the model is priced; cost

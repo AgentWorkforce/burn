@@ -6,7 +6,6 @@ use super::*;
 use crate::analyze::hotspots::{
     attribute_with_remainders, HotspotsResult as Charges, SessionTotals, ToolAttribution,
 };
-use crate::reader::UserTurnBlockKind;
 use indexmap::IndexMap;
 
 #[derive(Default)]
@@ -86,17 +85,6 @@ pub(super) fn shared_session_charges(
                 project.session(&turn.session_id).unattributed_cost += remainder;
             },
         );
-        // Size evidence in one project cannot upgrade a different project's
-        // attribution method, even in a shared session.
-        let sized: HashSet<_> = users
-            .iter()
-            .flat_map(|user| {
-                user.blocks
-                    .iter()
-                    .filter(|b| b.kind == UserTurnBlockKind::ToolResult)
-                    .filter_map(|b| Some((user.session_id.as_str(), b.tool_use_id.as_deref()?)))
-            })
-            .collect();
         for call in charges.attributions {
             let label = call
                 .project_key
@@ -106,7 +94,7 @@ pub(super) fn shared_session_charges(
             let project = projects.entry(label.to_owned()).or_default();
             let session = project.session(&call.session_id);
             session.attributed_cost += call.total_cost;
-            if sized.contains(&(call.session_id.as_str(), call.tool_use_id.as_str())) {
+            if call.result_bytes_estimated {
                 session.attribution_method = AttributionMethod::Sized;
             }
             project.calls.push(call);

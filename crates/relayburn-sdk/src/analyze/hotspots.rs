@@ -28,16 +28,15 @@ use charge::{pay_initial, pay_persistence};
 
 /// How a session's attribution loop allocated cost across tool calls.
 ///
-/// `Sized` runs when at least one tool result has a known token size (from
-/// user-turn `tool_result` blocks or content-sidecar estimation), so initial
-/// and persistence costs flow proportionally by result size. `EvenSplit` is
-/// the fallback when no per-result sizes are available — the next turn's
-/// new-content cost is divided evenly across the prior emit's tool calls.
+/// Each calling project within a session uses its own result-size evidence,
+/// even when the next turn pays from another project. A session spanning
+/// multiple projects reports `Sized` if any project had size evidence.
+/// Projects without it still use `EvenSplit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AttributionMethod {
-    /// At least one tool result had a known token size; cost was allocated
-    /// proportionally by per-result token count.
+    /// At least one result had a known token count, including a measured
+    /// zero. Charges in that project are proportional to result size.
     Sized,
     /// No per-result sizes were available; the paying turn's new-content cost
     /// was split evenly across the prior emit's tool calls.
@@ -263,9 +262,8 @@ static FILE_TOOLS: phf::Set<&'static str> = phf_set! {
 /// list and per-session totals.
 ///
 /// Sessions are processed in first-seen order; turns within each session are
-/// stable-sorted by `turn_index`. The session's attribution method (`Sized`
-/// vs `EvenSplit`) is selected by whether any tool result has a known token
-/// size — see [`AttributionMethod`]. Initial cost is charged at the *paying*
+/// stable-sorted by `turn_index`. The calling project's result sizes select
+/// its [`AttributionMethod`]. Initial cost is charged at the *paying*
 /// turn's model rate using its `(input + cacheCreate)` mix; persistence cost
 /// is allocated proportionally by result size against subsequent turns'
 /// `cacheRead`, with a single result's size acting as the eviction threshold.
@@ -439,11 +437,11 @@ fn attribute_session(
         }
     }
 
-    let have_any_sizes = !size_by_tool_use_id.is_empty();
-    let method = if have_any_sizes {
-        AttributionMethod::Sized
-    } else {
+    let sized_projects = charge::sized_projects(turns, &size_by_tool_use_id);
+    let method = if sized_projects.is_empty() {
         AttributionMethod::EvenSplit
+    } else {
+        AttributionMethod::Sized
     };
 
     let mut attributions: Vec<ToolAttribution> = Vec::new();
@@ -452,6 +450,7 @@ fn attribute_session(
     // iteration using the *paying* turn's model rate and (input + cacheCreate)
     // mix.
     let mut pending_initial: Vec<usize> = Vec::new();
+    let mut pending_sized = false;
     // Indices for results whose initial cost has already been paid; eligible
     // to ride along (persistence) on subsequent turns until the cacheRead
     // eviction signal drops them.
@@ -473,7 +472,7 @@ fn attribute_session(
             &pending_initial,
             turn,
             bill.as_ref(),
-            have_any_sizes,
+            pending_sized,
         );
 
         // 2) Persistence cost: each still-cached prior tool_result rides
@@ -485,9 +484,8 @@ fn attribute_session(
         // 3) Promote yesterday's pendingInitial into the riding-active set,
         //    then emit attributions for this turn's own tool_uses (they'll
         //    pay initial next iteration).
-        if !pending_initial.is_empty() {
-            riding_active.append(&mut pending_initial);
-        }
+        riding_active.append(&mut pending_initial);
+        pending_sized = sized_projects.contains(charge::project(turn));
         for tc in &turn.tool_calls {
             let size_tokens = size_by_tool_use_id.get(&tc.id).copied().unwrap_or(0);
             // For Agent / Task spawns, identify the *spawned* subagent. The
@@ -515,7 +513,7 @@ fn attribute_session(
                 project_key: turn.project_key.clone(),
                 subagent_type,
                 result_tokens: size_tokens,
-                result_bytes_estimated: have_any_sizes,
+                result_bytes_estimated: pending_sized,
                 output_bytes: bytes_entry.output_bytes,
                 output_truncated: bytes_entry.output_truncated,
                 initial_cost: 0.0,
