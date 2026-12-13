@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- Summary reports honor `mode.byProvider` and `mode.sessionId` with the documented camelCase spelling.
+- Cursor and Grok CLI are supported harnesses for ingestion, stamps and analysis. Context-only Grok data remains unpriced.
+- `summaryReport` and `summaryTimeseries` support project and harness grouping. Grouped reports include request counts, turn records and cost per request. `compare` accepts a counting unit and `hotspots` can group by project.
+- Summary and session token totals count reasoning inside output once. Router prefixes resolve qualified and bare model prices. Search snippets escape source ampersands and angle brackets before marking matches.
 - **Breaking:** `ingest()` syncs the relayhistory store and appends what changed; it takes `{ ledgerHome, storeDbPath, home }` (store database and provider home) and drops the ignored `sessionId` / `harness` fields.
 - `ingest()` bills Claude Code subagent turns with the session that spawned them and reads OpenCode's SQLite store.
 - `priceUsage({ requests, pricingPath? })` prices already-counted usage with burn's tariffs and returns `burn.usage-prices.v1` (typed `UsagePrices`); an unknown cost is `costUsdMicros: null`, `source` is required (nullable) and a misspelled counter is rejected.

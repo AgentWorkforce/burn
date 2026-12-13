@@ -83,6 +83,8 @@ pub(crate) fn source_of(harness: Harness) -> Source {
         Harness::ClaudeCode => Source::Claude,
         Harness::Codex => Source::Codex,
         Harness::Opencode => Source::OpenCode,
+        Harness::Cursor => Source::Cursor,
+        Harness::Grok => Source::Grok,
     }
 }
 

@@ -250,7 +250,9 @@ pub(crate) fn hotspots_attribution(
             refused: None,
             refusal_reason: None,
         },
-        HotspotsGroupBy::Findings => unreachable!("findings is handled before attribution"),
+        HotspotsGroupBy::Project | HotspotsGroupBy::Findings => {
+            unreachable!("handled before attribution")
+        }
         HotspotsGroupBy::Attribution => HotspotsResult::Attribution(Box::new(attribution_result(
             result,
             HotspotsFidelityBlock {

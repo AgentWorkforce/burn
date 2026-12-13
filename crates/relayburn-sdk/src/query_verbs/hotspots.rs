@@ -16,6 +16,8 @@ pub(crate) use finding_kinds::default_hotspots_finding_kinds;
 #[serde(rename_all = "kebab-case")]
 pub enum HotspotsGroupBy {
     Attribution,
+    /// Partition attribution or findings by project.
+    Project,
     Bash,
     BashVerb,
     File,
@@ -97,6 +99,12 @@ pub struct HotspotsExcludedSourceRow {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum HotspotsResult {
+    /// Separate project reports for the selected window.
+    #[serde(rename = "project")]
+    Project {
+        /// Projects ordered by decreasing token usage.
+        rows: Vec<HotspotsProject>,
+    },
     #[serde(rename = "attribution")]
     Attribution(Box<HotspotsAttributionResult>),
     #[serde(rename = "bash")]
@@ -154,6 +162,20 @@ pub enum HotspotsResult {
     },
 }
 
+/// A separate attribution or findings report within each project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HotspotsProject {
+    /// Canonical project key or fallback project path.
+    pub project: String,
+    /// Token usage summed over all matched turns in this project.
+    pub total_tokens: u64,
+    /// Unknown if any contributing turn lacks a price.
+    pub total_cost: Option<f64>,
+    /// Project-specific attribution or findings with independent coverage checks.
+    pub report: HotspotsResult,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HotspotsAttributionResult {
@@ -196,38 +218,100 @@ impl LedgerHandle {
             });
         }
         let pricing = load_pricing_for_ledger(self);
-        let (user_turns, tool_result_events) =
-            slice_side_records(self, &turns, q.since.as_deref())?;
+        if opts.group_by == Some(HotspotsGroupBy::Project) {
+            let mut groups = BTreeMap::<String, Vec<TurnRecord>>::new();
+            for turn in turns {
+                groups
+                    .entry(project_label(&turn).to_owned())
+                    .or_default()
+                    .push(turn);
+            }
+            let mut rows = Vec::with_capacity(groups.len());
+            for (project, group) in groups {
+                let total_cost: Option<f64> = group
+                    .iter()
+                    .map(|t| cost_for_turn(t, &pricing).map(|c| c.total))
+                    .sum();
+                rows.push(HotspotsProject {
+                    project,
+                    total_tokens: group
+                        .iter()
+                        .map(crate::session_metrics::turn_total_tokens)
+                        .sum(),
+                    total_cost,
+                    report: self.hotspots_slice(
+                        &group,
+                        &q,
+                        &pricing,
+                        context_ratio,
+                        opts.group_by,
+                        opts.patterns.clone(),
+                    )?,
+                });
+            }
+            rows.sort_by_key(|r| std::cmp::Reverse(r.total_tokens));
+            return Ok(HotspotsResult::Project { rows });
+        }
+        self.hotspots_slice(
+            &turns,
+            &q,
+            &pricing,
+            context_ratio,
+            opts.group_by,
+            opts.patterns,
+        )
+    }
+
+    fn hotspots_slice(
+        &self,
+        turns: &[TurnRecord],
+        q: &Query,
+        pricing: &PricingTable,
+        context_ratio: ContextOutputRatioConfig,
+        group_by: Option<HotspotsGroupBy>,
+        patterns: Option<Vec<String>>,
+    ) -> Result<HotspotsResult> {
+        let (user_turns, tool_result_events) = slice_side_records(self, turns, q.since.as_deref())?;
         let side = HotspotSideRecords {
             user_turns: &user_turns,
             tool_result_events: &tool_result_events,
             session_detail: None,
         };
 
-        let wanted = match (opts.group_by, opts.patterns) {
+        let wanted = match (group_by, patterns) {
             (Some(HotspotsGroupBy::Findings), Some(p)) if !p.is_empty() => p,
             (Some(HotspotsGroupBy::Findings), _) => default_hotspots_finding_kinds(),
             (_, Some(p)) if !p.is_empty() => p,
-            _ => return Ok(hotspots_attribution(&turns, &side, &pricing, opts.group_by)),
+            _ => {
+                let axis = group_by.filter(|g| *g != HotspotsGroupBy::Project);
+                return Ok(hotspots_attribution(turns, &side, pricing, axis));
+            }
         };
         let wanted: HashSet<String> = wanted.into_iter().collect();
         let ghost_surface = if wanted.contains("ghost-surface") {
-            Some(prompted_ghost_surface_inputs(self, &turns, &pricing)?)
+            Some(prompted_ghost_surface_inputs(self, turns, pricing)?)
         } else {
             None
         };
+        let settings = if !wanted.contains("tool-output-bloat") {
+            Vec::new()
+        } else if group_by == Some(HotspotsGroupBy::Project) {
+            project_settings(turns)
+        } else {
+            claude_settings(
+                &crate::util::home_dir(),
+                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+            )
+        };
         let detections = detect_hotspots(
-            &turns,
+            turns,
             &side,
-            &pricing,
+            pricing,
             &HotspotEnvironment {
-                settings: &claude_settings(
-                    &crate::util::home_dir(),
-                    &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-                ),
+                settings: &settings,
                 ghost_surface,
                 cache_history: &if wanted.contains("cache-expiry") {
-                    cache_state_before_window(self, &turns, &q)?
+                    cache_state_before_window(self, turns, q)?
                 } else {
                     Vec::new()
                 },
@@ -236,8 +320,8 @@ impl LedgerHandle {
             },
         );
         Ok(HotspotsResult::Findings {
-            findings: detections.waste_findings(&turns, &pricing, &wanted),
-            summary: fidelity_summary_to_value(&summarize_fidelity(&turns)),
+            findings: detections.waste_findings(turns, pricing, &wanted),
+            summary: fidelity_summary_to_value(&summarize_fidelity(turns)),
         })
     }
 }
@@ -250,8 +334,6 @@ pub fn hotspots(opts: HotspotsOptions) -> Result<HotspotsResult> {
     })
 }
 
-/// The user-level and working-directory Claude settings the cross-session
-/// tool-output-bloat check reads.
 /// The user turns and tool-result events of the sessions `turns` belong to,
 /// within `since`. Side records carry no stamp enrichment and no provider, so
 /// the selected turns' sessions are what scope them to the requested slice.
@@ -282,6 +364,22 @@ fn slice_side_records(
         tool_result_events.extend(handle.inner.query_tool_result_events(&q)?);
     }
     Ok((user_turns, tool_result_events))
+}
+
+/// One project key may group multiple checkouts with different settings.
+/// Only attribute a static finding when all Claude turns share a known path.
+fn project_settings(turns: &[TurnRecord]) -> Vec<LoadedClaudeSettings> {
+    let mut paths = turns
+        .iter()
+        .filter(|t| t.source == SourceKind::ClaudeCode)
+        .map(|t| t.project.as_deref().map(Path::new));
+    let Some(Some(path)) = paths.next() else {
+        return Vec::new();
+    };
+    if !path.is_absolute() || paths.any(|other| other != Some(path)) {
+        return Vec::new();
+    }
+    claude_settings(&crate::util::home_dir(), path)
 }
 
 /// The Claude settings a session run from `cwd` reads: the user's
@@ -348,6 +446,7 @@ pub(crate) fn refused_for_group(
             refused: Some(true),
             refusal_reason: Some(refusal),
         },
+        HotspotsGroupBy::Project => HotspotsResult::Project { rows: Vec::new() },
         HotspotsGroupBy::Findings => HotspotsResult::Findings {
             findings: Vec::new(),
             summary: summary_value,

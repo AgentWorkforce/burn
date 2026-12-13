@@ -107,6 +107,6 @@ fn rejects_wrong_version() {
 
 #[test]
 fn rejects_unknown_harness() {
-    let raw = r#"{"v":1,"harness":"cursor","spawnerPid":1,"spawnStartTs":"2025-05-01T00:00:00.000Z","cwd":"/x","enrichment":{}}"#;
+    let raw = r#"{"v":1,"harness":"future-harness","spawnerPid":1,"spawnStartTs":"2025-05-01T00:00:00.000Z","cwd":"/x","enrichment":{}}"#;
     assert!(crate::ingest::pending_stamps::parse_pending_stamp(raw).is_none());
 }

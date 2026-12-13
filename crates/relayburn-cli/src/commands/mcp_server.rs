@@ -1,25 +1,14 @@
 //! `burn mcp-server` — stdio MCP server exposing read-only ledger
 //! queries for in-session self-query (closes #210).
 //!
-//! The TS sibling (`packages/mcp/src/server.ts`) hand-rolls a minimal
-//! JSON-RPC 2.0 line-delimited server rather than depending on a heavy
-//! SDK; the Rust port mirrors that decision. The on-wire shape is tiny
-//! (`initialize`, `ping`, `tools/list`, `tools/call`, plus
-//! notifications), and freezing a specific `rmcp` version buys us
-//! nothing for the read-only surface this command exposes. If the
-//! protocol evolves, this module is localized enough to update in one
-//! place — same trade-off the TS sibling makes.
-//!
-//! The seven read-only tools mirror `packages/mcp/src/tools/*.ts`: session
-//! cost, fingerprint, summary, hotspots, overhead attribution, overhead
-//! trimming, and model comparison. Every tool is a thin wrapper around a
-//! [`LedgerHandle`] verb; this presenter owns only MCP schema validation and
-//! result framing.
+//! Read newline-delimited JSON-RPC requests synchronously over stdio.
+//! The seven ledger queries share one handle. Session analysis reads a
+//! transcript or a relayhistory session directly. The SDK owns query
+//! behavior and this module owns input validation and response framing.
 
 use std::io::{BufRead, Write};
-use std::sync::Arc;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use relayburn_sdk::{
@@ -49,7 +38,7 @@ const SERVER_NAME: &str = "relayburn-mcp";
 /// package version at runtime without `env!`.
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub fn run(globals: &GlobalArgs, args: McpServerArgs) -> i32 {
+pub(crate) fn run(globals: &GlobalArgs, args: McpServerArgs) -> i32 {
     // Open the ledger up front so a config error fails loud before any
     // MCP traffic flows. The handle is held by the tool dispatcher for
     // the life of the server — one connection per process matches the
@@ -59,22 +48,16 @@ pub fn run(globals: &GlobalArgs, args: McpServerArgs) -> i32 {
         Err(err) => return report_error(&err, globals),
     };
 
-    let rt = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(rt) => rt,
-        Err(err) => return report_error(&err, globals),
-    };
-
     let server = Server {
-        handle: Arc::new(tokio::sync::Mutex::new(handle)),
-        default_session_id: args.session_id.clone(),
+        handle,
+        default_session_id: args.session_id,
         debug: args.debug,
     };
 
-    rt.block_on(server.run());
-    0
+    match server.run() {
+        Ok(()) => 0,
+        Err(err) => report_error(&err, globals),
+    }
 }
 
 fn open_handle(globals: &GlobalArgs) -> anyhow::Result<LedgerHandle> {
@@ -88,19 +71,6 @@ fn open_handle(globals: &GlobalArgs) -> anyhow::Result<LedgerHandle> {
 // ---------------------------------------------------------------------------
 // JSON-RPC envelopes
 // ---------------------------------------------------------------------------
-
-#[derive(Debug, Deserialize)]
-struct JsonRpcRequest {
-    /// Request id is optional in JSON-RPC: when absent the message is a
-    /// notification and we must not reply. We deserialize it as a `Value`
-    /// to preserve numeric / string id types verbatim on the way back —
-    /// MCP clients use both shapes.
-    #[serde(default)]
-    id: Option<Value>,
-    method: String,
-    #[serde(default)]
-    params: Value,
-}
 
 #[derive(Debug, Serialize)]
 struct JsonRpcSuccess<'a> {
@@ -129,49 +99,29 @@ struct JsonRpcErrorBody {
 // ---------------------------------------------------------------------------
 
 struct Server {
-    handle: Arc<tokio::sync::Mutex<LedgerHandle>>,
+    handle: LedgerHandle,
     default_session_id: Option<String>,
     debug: bool,
 }
 
 impl Server {
-    async fn run(self) {
-        // Read line-delimited JSON-RPC frames off stdin. Tokio doesn't
-        // give us a stable cross-platform stdin AsyncBufRead without
-        // pulling more deps, and the MCP spec is one frame per line, so
-        // a blocking BufRead loop on a dedicated thread is the cleanest
-        // shape. We marshal each frame back into the runtime via a
-        // bounded channel so tool handlers can use the SDK's async
-        // surface.
-        let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(64);
-        let stdin_thread = std::thread::spawn(move || {
-            let stdin = std::io::stdin();
-            let lock = stdin.lock();
-            for line in lock.lines() {
-                let line = match line {
-                    Ok(l) => l,
-                    Err(_) => break,
-                };
-                if line.trim().is_empty() {
-                    continue;
-                }
-                if tx.blocking_send(line).is_err() {
-                    break;
-                }
+    fn run(self) -> std::io::Result<()> {
+        // All tool handlers use the synchronous SDK. Finish each response
+        // before reading the next frame, reusing the same input buffer.
+        let mut stdin = std::io::stdin().lock();
+        let mut frame = String::new();
+        while stdin.read_line(&mut frame)? != 0 {
+            if !frame.trim().is_empty() {
+                self.handle_frame(&frame);
             }
-        });
-
-        while let Some(frame) = rx.recv().await {
-            self.handle_frame(&frame).await;
+            frame.clear();
         }
-
-        let _ = stdin_thread.join();
+        Ok(())
     }
 
-    async fn handle_frame(&self, frame: &str) {
-        let parsed: serde_json::Result<Value> = serde_json::from_str(frame);
-        let value = match parsed {
-            Ok(v) => v,
+    fn handle_frame(&self, frame: &str) {
+        let request = match serde_json::from_str::<Value>(frame) {
+            Ok(value) => value,
             Err(err) => {
                 if self.debug {
                     eprintln!("[burn mcp] parse error: {err}");
@@ -180,7 +130,7 @@ impl Server {
                 return;
             }
         };
-        if !value.is_object() {
+        let Some(request) = request.as_object() else {
             write_response(&error_envelope(
                 &Value::Null,
                 -32600,
@@ -188,41 +138,29 @@ impl Server {
                 None,
             ));
             return;
-        }
-
-        // Notifications carry no `id` field. Per JSON-RPC 2.0 we must
-        // not reply to them. The MCP spec uses `notifications/initialized`
-        // and `notifications/cancelled`; both are safe to ignore for a
-        // tools-only server.
-        let has_id = value.get("id").is_some();
-        if !has_id {
-            return;
-        }
-
-        let req: JsonRpcRequest = match serde_json::from_value(value.clone()) {
-            Ok(r) => r,
-            Err(err) => {
-                if self.debug {
-                    eprintln!("[burn mcp] bad request shape: {err}");
-                }
-                let id = value.get("id").cloned().unwrap_or(Value::Null);
-                write_response(&error_envelope(&id, -32600, "invalid request", None));
-                return;
-            }
         };
-        // Unwrap is safe: we already confirmed the field is present
-        // above. Default to `null` defensively so a misbehaving client
-        // can't crash the server by sending `id: null`.
-        let id = req.id.unwrap_or(Value::Null);
 
-        match req.method.as_str() {
-            "initialize" => self.handle_initialize(&id, &req.params),
-            "ping" => write_success(&id, json!({})),
-            "tools/list" => self.handle_tools_list(&id),
-            "tools/call" => self.handle_tools_call(&id, &req.params).await,
+        // Borrow from the parsed frame so an explicit null id is echoed
+        // and only a missing id denotes a notification.
+        let Some(id) = request.get("id") else {
+            return;
+        };
+        let Some(method) = request.get("method").and_then(Value::as_str) else {
+            if self.debug {
+                eprintln!("[burn mcp] bad request shape: expected a method string");
+            }
+            write_response(&error_envelope(id, -32600, "invalid request", None));
+            return;
+        };
+        let params = request.get("params").unwrap_or(&Value::Null);
+        match method {
+            "initialize" => self.handle_initialize(id, params),
+            "ping" => write_success(id, json!({})),
+            "tools/list" => self.handle_tools_list(id),
+            "tools/call" => self.handle_tools_call(id, params),
             other => {
                 write_response(&error_envelope(
-                    &id,
+                    id,
                     -32601,
                     &format!("method not found: {other}"),
                     None,
@@ -249,7 +187,7 @@ impl Server {
         write_success(id, json!({ "tools": tool_catalog() }));
     }
 
-    async fn handle_tools_call(&self, id: &Value, params: &Value) {
+    fn handle_tools_call(&self, id: &Value, params: &Value) {
         let name = params.get("name").and_then(|v| v.as_str());
         let Some(name) = name else {
             write_response(&error_envelope(
@@ -260,8 +198,9 @@ impl Server {
             ));
             return;
         };
-        let args = params.get("arguments").cloned().unwrap_or(json!({}));
-        match self.call_tool(name, &args).await {
+        let empty = json!({});
+        let args = params.get("arguments").unwrap_or(&empty);
+        match self.call_tool(name, args) {
             Some(result) => write_success(id, result),
             None => write_response(&error_envelope(
                 id,
@@ -272,25 +211,25 @@ impl Server {
         }
     }
 
-    async fn call_tool(&self, name: &str, args: &Value) -> Option<Value> {
+    fn call_tool(&self, name: &str, args: &Value) -> Option<Value> {
         let result = match name {
             // Ledger-less: no ledgerFreshness rides on its result.
             "burn__analyzeSession" => {
                 return Some(analyze::call(args, self.default_session_id.as_deref()))
             }
-            "burn__sessionCost" => self.tool_session_cost(args).await,
-            "burn__fingerprint" => self.tool_fingerprint(args).await,
-            "burn__summary" => self.tool_summary(args).await,
-            "burn__hotspots" => self.tool_hotspots(args).await,
-            "burn__overhead" => self.tool_overhead(args).await,
-            "burn__overheadTrim" => self.tool_overhead_trim(args).await,
-            "burn__compare" => self.tool_compare(args).await,
+            "burn__sessionCost" => self.tool_session_cost(args),
+            "burn__fingerprint" => self.tool_fingerprint(args),
+            "burn__summary" => self.tool_summary(args),
+            "burn__hotspots" => self.tool_hotspots(args),
+            "burn__overhead" => self.tool_overhead(args),
+            "burn__overheadTrim" => self.tool_overhead_trim(args),
+            "burn__compare" => self.tool_compare(args),
             _ => return None,
         };
         if result.get("isError") == Some(&Value::Bool(true)) {
             return Some(result);
         }
-        let freshness = match self.handle.lock().await.ledger_freshness() {
+        let freshness = match self.handle.ledger_freshness() {
             Ok(freshness) => freshness,
             // Freshness is advisory; keep an already successful read intact.
             Err(_) => return Some(result),
@@ -302,7 +241,7 @@ impl Server {
         Some(tool_output(&payload))
     }
 
-    async fn tool_fingerprint(&self, args: &Value) -> Value {
+    fn tool_fingerprint(&self, args: &Value) -> Value {
         // Empty / missing args → AllSessions. `sessionId` and `project`
         // are mutually exclusive; if both are present, fail loud at
         // tool-error level rather than silently picking one.
@@ -323,9 +262,7 @@ impl Server {
             (None, None) => FingerprintScope::AllSessions,
         };
 
-        let handle_guard = self.handle.lock().await;
-        let result = handle_guard.fingerprint(scope);
-        drop(handle_guard);
+        let result = self.handle.fingerprint(scope);
 
         match result {
             Ok(fp) => tool_output(&json!({ "fingerprint": fp.as_str() })),
@@ -333,7 +270,7 @@ impl Server {
         }
     }
 
-    async fn tool_session_cost(&self, args: &Value) -> Value {
+    fn tool_session_cost(&self, args: &Value) -> Value {
         let override_id = args
             .get("sessionId")
             .and_then(|v| v.as_str())
@@ -346,9 +283,7 @@ impl Server {
             session: session.clone(),
             ledger_home: None,
         };
-        let handle_guard = self.handle.lock().await;
-        let result = handle_guard.session_cost(opts);
-        drop(handle_guard);
+        let result = self.handle.session_cost(opts);
 
         let mut payload: SessionCostResult = match result {
             Ok(r) => r,
@@ -367,7 +302,7 @@ impl Server {
         tool_output(&payload)
     }
 
-    async fn tool_summary(&self, args: &Value) -> Value {
+    fn tool_summary(&self, args: &Value) -> Value {
         let input = match object_input(
             args,
             "summary",
@@ -391,14 +326,13 @@ impl Server {
             Ok(opts) => opts,
             Err(err) => return tool_error(err),
         };
-        let handle = self.handle.lock().await;
-        match handle.summary(opts) {
+        match self.handle.summary(opts) {
             Ok(result) => tool_output(&result),
             Err(err) => tool_error(err),
         }
     }
 
-    async fn tool_hotspots(&self, args: &Value) -> Value {
+    fn tool_hotspots(&self, args: &Value) -> Value {
         let input = match object_input(
             args,
             "hotspots",
@@ -425,6 +359,7 @@ impl Server {
                         "bash-verb",
                         "file",
                         "subagent",
+                        "project",
                         "findings",
                     ],
                 )?,
@@ -437,14 +372,13 @@ impl Server {
             Ok(opts) => opts,
             Err(err) => return tool_error(err),
         };
-        let handle = self.handle.lock().await;
-        match handle.hotspots(opts) {
+        match self.handle.hotspots(opts) {
             Ok(result) => tool_output(&result),
             Err(err) => tool_error(err),
         }
     }
 
-    async fn tool_overhead(&self, args: &Value) -> Value {
+    fn tool_overhead(&self, args: &Value) -> Value {
         let input = match object_input(args, "overhead", &["project", "since", "kind"]) {
             Ok(input) => input,
             Err(err) => return tool_error(err),
@@ -460,14 +394,13 @@ impl Server {
             Ok(opts) => opts,
             Err(err) => return tool_error(err),
         };
-        let handle = self.handle.lock().await;
-        match handle.overhead(opts) {
+        match self.handle.overhead(opts) {
             Ok(result) => tool_output(&result),
             Err(err) => tool_error(err),
         }
     }
 
-    async fn tool_overhead_trim(&self, args: &Value) -> Value {
+    fn tool_overhead_trim(&self, args: &Value) -> Value {
         let input = match object_input(
             args,
             "overhead trim",
@@ -493,14 +426,13 @@ impl Server {
             Ok(opts) => opts,
             Err(err) => return tool_error(err),
         };
-        let handle = self.handle.lock().await;
-        match handle.overhead_trim(opts) {
+        match self.handle.overhead_trim(opts) {
             Ok(result) => tool_output(&result),
             Err(err) => tool_error(err),
         }
     }
 
-    async fn tool_compare(&self, args: &Value) -> Value {
+    fn tool_compare(&self, args: &Value) -> Value {
         let input = match object_input(
             args,
             "compare",
@@ -512,6 +444,7 @@ impl Server {
                 "workflow",
                 "agent",
                 "provider",
+                "per",
                 "minSample",
                 "minFidelity",
             ],
@@ -529,6 +462,8 @@ impl Server {
                 workflow: optional_string(input, "workflow", "compare")?,
                 agent: optional_string(input, "agent", "compare")?,
                 provider: optional_string_array(input, "provider", "compare")?,
+                per: optional_enum(input, "per", "compare", &["request", "turn"])?
+                    .unwrap_or_default(),
                 min_sample: optional_u32(input, "minSample", "compare")?.map(u64::from),
                 min_fidelity: optional_enum(
                     input,
@@ -548,8 +483,7 @@ impl Server {
             Ok(opts) => opts,
             Err(err) => return tool_error(err),
         };
-        let handle = self.handle.lock().await;
-        match handle.compare(opts) {
+        match self.handle.compare(opts) {
             Ok(result) => tool_output(&result),
             Err(err) => tool_error(err),
         }
@@ -631,7 +565,7 @@ fn tool_catalog() -> Value {
                     "session": { "type": "string", "description": "Restrict to one session id. Omit to use the server registered session when present." },
                     "project": { "type": "string", "description": "Restrict to one project path or key." },
                     "since": { "type": "string", "description": "ISO timestamp or relative range such as 24h or 7d." },
-                    "groupBy": { "type": "string", "enum": ["attribution", "bash", "bash-verb", "file", "subagent", "findings"], "description": "Select the hotspot result view." },
+                    "groupBy": { "type": "string", "enum": ["attribution", "bash", "bash-verb", "file", "subagent", "project", "findings"], "description": "Select the hotspot result view." },
                     "patterns": { "type": "array", "items": { "type": "string" }, "description": "Only include matching finding patterns. A non-empty list selects findings mode." },
                     "workflow": { "type": "string", "description": "Restrict to a folded workflowId enrichment stamp." },
                     "provider": { "type": "array", "items": { "type": "string" }, "description": "Case-insensitive provider allow-list." }
@@ -680,6 +614,7 @@ fn tool_catalog() -> Value {
                     "workflow": { "type": "string", "description": "Restrict to a folded workflowId enrichment stamp." },
                     "agent": { "type": "string", "description": "Restrict to a folded agentId enrichment stamp." },
                     "provider": { "type": "array", "items": { "type": "string" }, "description": "Case-insensitive provider allow-list." },
+                    "per": { "type": "string", "enum": ["request", "turn"], "description": "Count Codex requests or task turns." },
                     "minSample": { "type": "integer", "minimum": 0, "maximum": 4294967295_u64, "description": "Minimum observations before a comparison cell is sufficient." },
                     "minFidelity": { "type": "string", "enum": ["full", "usage-only", "aggregate-only", "cost-only", "partial"], "description": "Minimum accepted telemetry fidelity." }
                 },
@@ -799,7 +734,7 @@ mod tests {
             .expect("append fixture turns");
         (
             Server {
-                handle: Arc::new(tokio::sync::Mutex::new(handle)),
+                handle,
                 default_session_id: Some("fixture-session".to_string()),
                 debug: false,
             },
@@ -874,16 +809,13 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn new_tools_invoke_sdk_verbs_against_fixture_ledger() {
+    #[test]
+    fn new_tools_invoke_sdk_verbs_against_fixture_ledger() {
         let (server, _home, project) = fixture_server();
         let project = project.to_string_lossy();
 
         for name in ["burn__sessionCost", "burn__fingerprint"] {
-            let result = server
-                .call_tool(name, &json!({}))
-                .await
-                .expect("known tool");
+            let result = server.call_tool(name, &json!({})).expect("known tool");
             let payload = assert_tool_success(&result);
             assert!(payload["ledgerFreshness"]["lastWriteAtMs"].is_number());
             assert_eq!(payload["ledgerFreshness"]["stale"], json!(false));
@@ -891,18 +823,15 @@ mod tests {
 
         let summary = server
             .call_tool("burn__summary", &json!({}))
-            .await
             .expect("known summary tool");
         assert_eq!(assert_tool_success(&summary)["turnCount"], json!(2));
         let other_summary = server
             .call_tool("burn__summary", &json!({ "session": "other-session" }))
-            .await
             .expect("known summary tool");
         assert_eq!(assert_tool_success(&other_summary)["turnCount"], json!(1));
 
         let scoped_hotspots = server
             .call_tool("burn__hotspots", &json!({}))
-            .await
             .expect("known hotspots tool");
         assert_eq!(
             assert_tool_success(&scoped_hotspots)["turnsAnalyzed"],
@@ -910,7 +839,6 @@ mod tests {
         );
         let provider_hotspots = server
             .call_tool("burn__hotspots", &json!({ "provider": ["openai"] }))
-            .await
             .expect("known hotspots tool");
         assert_eq!(
             assert_tool_success(&provider_hotspots)["turnsAnalyzed"],
@@ -922,7 +850,6 @@ mod tests {
                 "burn__hotspots",
                 &json!({ "groupBy": "findings", "patterns": ["unpriced-usage"] }),
             )
-            .await
             .expect("known hotspots tool");
         assert_eq!(assert_tool_success(&hotspots)["kind"], json!("findings"));
 
@@ -931,7 +858,6 @@ mod tests {
                 "burn__overhead",
                 &json!({ "project": project, "kind": "agents-md" }),
             )
-            .await
             .expect("known overhead tool");
         assert_eq!(
             assert_tool_success(&overhead)["files"]
@@ -945,7 +871,6 @@ mod tests {
                 "burn__overheadTrim",
                 &json!({ "project": project, "kind": "agents-md", "top": 1, "includeDiff": false }),
             )
-            .await
             .expect("known overhead trim tool");
         let trim = assert_tool_success(&trim);
         assert!(trim["summary"].is_object());
@@ -970,13 +895,12 @@ mod tests {
                     "minFidelity": "partial"
                 }),
             )
-            .await
             .expect("known compare tool");
         assert_eq!(assert_tool_success(&compare)["analyzedTurns"], json!(3));
     }
 
-    #[tokio::test]
-    async fn invalid_inputs_are_tool_errors_without_structured_content_and_server_continues() {
+    #[test]
+    fn invalid_inputs_are_tool_errors_without_structured_content_and_server_continues() {
         let (server, _home, _project) = fixture_server();
         let cases = [
             ("burn__summary", json!([])),
@@ -997,33 +921,28 @@ mod tests {
         ];
 
         for (name, args) in cases {
-            let result = server.call_tool(name, &args).await.expect("known tool");
+            let result = server.call_tool(name, &args).expect("known tool");
             assert_eq!(result.get("isError"), Some(&Value::Bool(true)), "{result}");
             assert!(result.get("structuredContent").is_none(), "{result}");
         }
 
         let enum_error = server
             .call_tool("burn__hotspots", &json!({ "groupBy": "bogus" }))
-            .await
             .expect("known tool");
         assert_eq!(
             enum_error["content"][0]["text"],
-            json!("hotspots: groupBy must be one of attribution, bash, bash-verb, file, subagent, findings")
+            json!("hotspots: groupBy must be one of attribution, bash, bash-verb, file, subagent, project, findings")
         );
 
-        assert!(server
-            .call_tool("burn__doesNotExist", &json!({}))
-            .await
-            .is_none());
+        assert!(server.call_tool("burn__doesNotExist", &json!({})).is_none());
         let recovered = server
             .call_tool("burn__summary", &json!({}))
-            .await
             .expect("known tool after errors");
         assert_eq!(assert_tool_success(&recovered)["turnCount"], json!(2));
     }
 
-    #[tokio::test]
-    async fn integral_json_floats_match_integer_schema_and_npm_validation() {
+    #[test]
+    fn integral_json_floats_match_integer_schema_and_npm_validation() {
         let (server, _home, project) = fixture_server();
         let trim = server
             .call_tool(
@@ -1034,7 +953,6 @@ mod tests {
                     "includeDiff": false
                 }),
             )
-            .await
             .expect("known overhead trim tool");
         assert_tool_success(&trim);
 
@@ -1043,18 +961,17 @@ mod tests {
                 "burn__compare",
                 &json!({ "models": ["one", "two"], "minSample": 3.0 }),
             )
-            .await
             .expect("known compare tool");
         assert_eq!(assert_tool_success(&compare)["minSample"], json!(3));
     }
 
-    #[tokio::test]
-    async fn new_tools_return_valid_shapes_on_an_empty_ledger() {
+    #[test]
+    fn new_tools_return_valid_shapes_on_an_empty_ledger() {
         let home = tempfile::tempdir().expect("temp ledger home");
         let handle = Ledger::open(LedgerOpenOptions::with_home(home.path()))
             .expect("open empty fixture ledger");
         let server = Server {
-            handle: Arc::new(tokio::sync::Mutex::new(handle)),
+            handle,
             default_session_id: None,
             debug: false,
         };
@@ -1074,20 +991,20 @@ mod tests {
             ("burn__compare", json!({ "models": ["one", "two"] })),
         ];
         for (name, args) in calls {
-            let result = server.call_tool(name, &args).await.expect("known tool");
+            let result = server.call_tool(name, &args).expect("known tool");
             let payload = assert_tool_success(&result);
             assert_eq!(payload["ledgerFreshness"]["lastWriteAtMs"], Value::Null);
             assert_eq!(payload["ledgerFreshness"]["stale"], json!(true));
         }
     }
 
-    #[tokio::test]
-    async fn freshness_errors_preserve_successful_tool_results() {
+    #[test]
+    fn freshness_errors_preserve_successful_tool_results() {
         let (server, home, _project) = fixture_server();
         let tools = ["burn__sessionCost", "burn__fingerprint", "burn__summary"];
         let mut expected = Vec::new();
         for name in tools {
-            let result = server.call_tool(name, &json!({})).await.unwrap();
+            let result = server.call_tool(name, &json!({})).unwrap();
             let mut payload = assert_tool_success(&result).clone();
             payload.as_object_mut().unwrap().remove("ledgerFreshness");
             expected.push(tool_output(&payload));
@@ -1095,9 +1012,9 @@ mod tests {
         let conn = rusqlite::Connection::open(home.path().join("burn.sqlite")).unwrap();
         conn.execute("ALTER TABLE archive_state DROP COLUMN last_write_at_ms", [])
             .unwrap();
-        assert!(server.handle.lock().await.ledger_freshness().is_err());
+        assert!(server.handle.ledger_freshness().is_err());
         for (name, expected) in tools.into_iter().zip(expected) {
-            let result = server.call_tool(name, &json!({})).await.unwrap();
+            let result = server.call_tool(name, &json!({})).unwrap();
             assert_eq!(result, expected, "primary response changed for {name}");
         }
     }

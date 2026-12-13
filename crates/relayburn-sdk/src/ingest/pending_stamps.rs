@@ -43,13 +43,21 @@ pub const PENDING_STAMP_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 /// exact `>=` would falsely reject same-instant pairs.
 const MTIME_SLOP_MS: i64 = 1;
 
+/// Harness a launcher expects to create the stamped session.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum PendingStampHarness {
+    /// Codex.
     #[default]
     Codex,
+    /// Claude Code.
     Claude,
+    /// OpenCode.
     Opencode,
+    /// Cursor agent.
+    Cursor,
+    /// Grok CLI.
+    Grok,
 }
 
 impl PendingStampHarness {
@@ -58,6 +66,8 @@ impl PendingStampHarness {
             PendingStampHarness::Codex => "codex",
             PendingStampHarness::Claude => "claude",
             PendingStampHarness::Opencode => "opencode",
+            PendingStampHarness::Cursor => "cursor",
+            PendingStampHarness::Grok => "grok",
         }
     }
 }

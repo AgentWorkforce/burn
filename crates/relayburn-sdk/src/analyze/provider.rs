@@ -98,6 +98,9 @@ impl RowCoverage {
 pub struct UsageCostAggregateRow {
     pub label: String,
     pub turns: u64,
+    /// Token usage across turns with overlapping reasoning and output counted once.
+    #[serde(default)]
+    pub total_tokens: u64,
     pub usage: Usage,
     pub cost: CostBreakdown,
     pub coverage: RowCoverage,
@@ -109,6 +112,9 @@ pub(crate) struct ProviderAggregateRow {
     pub provider: String,
     pub label: String,
     pub turns: u64,
+    /// Token usage across turns with overlapping reasoning and output counted once.
+    #[serde(default)]
+    pub total_tokens: u64,
     pub usage: Usage,
     pub cost: CostBreakdown,
     pub coverage: RowCoverage,
@@ -259,6 +265,7 @@ pub(crate) fn aggregate_by_provider(
             .entry(provider.clone())
             .or_insert_with(|| empty_provider_row(&provider));
         row.turns += t.request_count();
+        row.total_tokens += crate::session_metrics::turn_total_tokens(t);
         row.usage.input += t.usage.input;
         row.usage.output += t.usage.output;
         row.usage.reasoning += t.usage.reasoning;
@@ -290,6 +297,7 @@ fn empty_provider_row(provider: &str) -> ProviderAggregateRow {
         provider: provider.to_string(),
         label: provider.to_string(),
         turns: 0,
+        total_tokens: 0,
         usage: Usage::default(),
         cost: CostBreakdown {
             model: provider.to_string().into(),
@@ -339,6 +347,8 @@ fn provider_from_source(source: SourceKind) -> String {
         SourceKind::Codex | SourceKind::OpenaiApi => "openai".into(),
         SourceKind::GeminiApi => "google".into(),
         SourceKind::Opencode => "opencode".into(),
+        SourceKind::Cursor => "cursor".into(),
+        SourceKind::Grok => "xai".into(),
         SourceKind::CopilotCli => "github-copilot".into(),
     }
 }
@@ -471,6 +481,33 @@ mod tests {
             .provider,
             "anthropic"
         );
+    }
+
+    #[test]
+    fn explicit_routes_choose_qualified_tariffs_then_fall_back_to_bare_ids() {
+        let pricing = crate::analyze::pricing::parse_pricing(
+            r#"{
+            "anthropic":{"models":{"sonnet":{"cost":{"input":1,"output":2}}}},
+            "alpha":{"models":{"anthropic/sonnet":{"cost":{"input":9,"output":9}}}},
+            "openrouter":{"models":{"anthropic/sonnet":{"cost":{"input":4,"output":8}}}},
+            "togetherai":{"models":{"sonnet":{"cost":{"input":3,"output":6}}}}
+        }"#,
+        )
+        .unwrap();
+        for (id, provider, cost) in [
+            ("openrouter/anthropic/sonnet", "openrouter", 4.0),
+            ("together/anthropic/sonnet", "together", 3.0),
+            ("replicate/other/sonnet:fa07", "replicate", 1.0),
+            ("groq/sonnet", "groq", 1.0),
+            ("sonnet", "anthropic", 1.0),
+        ] {
+            let rows = aggregate_by_provider(
+                &[turn(id, SourceKind::ClaudeCode, input_only(1_000_000))],
+                AggregateByProviderOptions::new(&pricing),
+            );
+            assert_eq!(rows[0].provider, provider);
+            assert_eq!(rows[0].cost.total, cost, "{id}");
+        }
     }
 
     #[test]

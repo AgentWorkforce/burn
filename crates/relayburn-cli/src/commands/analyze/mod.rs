@@ -37,13 +37,13 @@ pub struct AnalyzeArgs {
     #[arg(value_name = "SESSION_ID")]
     pub session_id: Option<String>,
 
-    /// Analyze this session artifact instead: a Claude Code or Codex
-    /// transcript, or an OpenCode `storage/session/<scope>/<id>.json`.
+    /// Analyze a Claude Code, Codex or Cursor transcript, a Grok
+    /// chat_history.jsonl, or an OpenCode storage/session/<scope>/<id>.json.
     #[arg(long, value_name = "PATH", conflicts_with_all = ["source", "session_id"])]
     pub path: Option<PathBuf>,
 
-    /// Harness format of `--path`. Inferred when omitted: `rollout-*`
-    /// files are Codex, `.json` files OpenCode, anything else Claude Code.
+    /// Harness format of the selected file. Set this explicitly for
+    /// Cursor transcripts outside an agent-transcripts directory.
     #[arg(long, value_enum, value_name = "HARNESS", requires = "path")]
     pub harness: Option<HarnessArg>,
 
@@ -112,7 +112,14 @@ fn infer_harness(path: &Path) -> Harness {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    if name.starts_with("rollout-") {
+    if name == "chat_history.jsonl" {
+        Harness::Grok
+    } else if path
+        .ancestors()
+        .any(|dir| dir.ends_with("agent-transcripts"))
+    {
+        Harness::Cursor
+    } else if name.starts_with("rollout-") {
         Harness::Codex
     } else if name.ends_with(".json") {
         Harness::Opencode
@@ -136,5 +143,13 @@ mod tests {
             Harness::Opencode
         );
         assert_eq!(infer_harness(Path::new("abc.jsonl")), Harness::ClaudeCode);
+        assert_eq!(
+            infer_harness(Path::new("agent-transcripts/id/id.jsonl")),
+            Harness::Cursor
+        );
+        assert_eq!(
+            infer_harness(Path::new("g/chat_history.jsonl")),
+            Harness::Grok
+        );
     }
 }

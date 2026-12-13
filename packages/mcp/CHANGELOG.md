@@ -4,6 +4,7 @@ All notable changes to `@relayburn/mcp`.
 
 ## [Unreleased]
 
+- `burn__hotspots` supports `groupBy: "project"`. `burn__compare` accepts `per` to count requests or task turns. Token totals count reasoning inside output once.
 - `burn__analyzeSession` output includes the `reasoning` section and its reasoning-effort findings.
 - `burn__analyzeSession` bills Claude Code subagent turns with their session and reports per-subagent tokens and cost in `subagents`.
 - Added `burn__summary`, `burn__hotspots`, `burn__overhead`,

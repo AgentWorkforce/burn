@@ -36,6 +36,8 @@ pub(crate) struct Staged {
 enum Target {
     /// A Claude transcript, hydrated by its path.
     Transcript(PathBuf),
+    /// The only session of this source in a throwaway provider home.
+    Single(Source),
     /// A session of `source` named by id.
     Session(Source, String),
     /// A Codex thread named by id, captured by a full sweep of the staged
@@ -51,6 +53,8 @@ pub(super) fn stage_path(harness: Harness, path: &Path) -> Result<Staged> {
         Harness::ClaudeCode => stage_claude(&mut roots, path)?,
         Harness::Codex => (false, stage_codex(&roots, path)?),
         Harness::Opencode => (false, stage_opencode(&mut roots, path)?),
+        Harness::Cursor => (false, stage_cursor(&roots, path)?),
+        Harness::Grok => (false, stage_grok(&roots, path)?),
     };
     Ok(Staged {
         dir,
@@ -75,6 +79,15 @@ impl Staged {
             Target::Session(source, id) => {
                 discover(store, *source)?;
                 SessionRef::id(*source, id)
+            }
+            Target::Single(source) => {
+                discover(store, *source)?;
+                let session = store
+                    .sessions(Default::default())
+                    .next()
+                    .transpose()?
+                    .ok_or_else(|| anyhow!("no {source} session in the selected artifact"))?;
+                SessionRef::id(*source, session.session_id)
             }
             Target::Thread(id) => {
                 store
@@ -132,6 +145,56 @@ fn stage_codex(roots: &ProviderRoots, path: &Path) -> Result<Target> {
     };
     link_or_copy(path, &day.join(name))?;
     Ok(Target::Thread(codex_session_id(path)?))
+}
+
+/// Preserve the encoded workspace name for transcripts in a Cursor install.
+fn stage_cursor(roots: &ProviderRoots, path: &Path) -> Result<Target> {
+    let id = path
+        .file_stem()
+        .ok_or_else(|| anyhow!("missing Cursor transcript name"))?;
+    let project = path
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| dir.ends_with("agent-transcripts"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    let dir = roots
+        .home
+        .join(".cursor/projects")
+        .join(project)
+        .join("agent-transcripts")
+        .join(id);
+    fs::create_dir_all(&dir)?;
+    link_or_copy(path, &dir.join(file_name(path)?))?;
+    Ok(Target::Single(Source::Cursor))
+}
+
+/// Stage only this session's artifacts. The installation-wide unified
+/// log belongs to store-based reads, outside the selected session.
+fn stage_grok(roots: &ProviderRoots, path: &Path) -> Result<Target> {
+    let session = path
+        .parent()
+        .filter(|_| path.ends_with("chat_history.jsonl"))
+        .ok_or_else(|| anyhow!("Grok input must be a session's chat_history.jsonl"))?;
+    let name = session
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    let dir = roots.grok.join("sessions/staged").join(name);
+    fs::create_dir_all(&dir)?;
+    link_or_copy(path, &dir.join("chat_history.jsonl"))?;
+    for name in [
+        "summary.json",
+        "updates.jsonl",
+        "signals.json",
+        "prompt_context.json",
+    ] {
+        let source = session.join(name);
+        if source.is_file() {
+            link_or_copy(&source, &dir.join(name))?;
+        }
+    }
+    Ok(Target::Single(Source::Grok))
 }
 
 fn stage_opencode(roots: &mut ProviderRoots, path: &Path) -> Result<Target> {

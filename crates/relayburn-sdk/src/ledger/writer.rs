@@ -23,6 +23,8 @@ use crate::ledger::fingerprint::{
 use crate::ledger::paths::is_valid_session_id;
 use crate::ledger::stamp::Stamp;
 
+mod projects;
+
 /// Sortable monotonic application-clock token used to stamp `written_at`
 /// and content `created_at`. Format is `ts:{secs:020}.{nanos:09}` — NOT
 /// ISO-8601. Ordering (lex == chronological) is the only contract; we
@@ -128,8 +130,8 @@ pub(crate) fn append_turns(
     Ok(appended)
 }
 
-/// Rewrite the held turns among `turns` that predate request accounting (a
-/// NULL `request_count`) in place, each keeping its key, and replace the
+/// Rewrite held turns that predate request accounting (a NULL
+/// `request_count`) or whose Grok usage was reconciled, and replace the
 /// inferences of every rewritten turn with `inferences`' rows for it, in
 /// one transaction. Turns the ledger does not hold are left to
 /// [`append_turns`]. Returns the turns rewritten.
@@ -148,7 +150,8 @@ pub(crate) fn rewrite_turns(
             "UPDATE turns SET ts = ?, project = ?, project_key = ?, record_json = ?,
                  content_fingerprint = ?, stop_reason = ?, subagent_id = ?, request_count = ?
              WHERE source = ? AND session_id = ? AND message_id = ?
-               AND request_count IS NULL",
+               AND (request_count IS NULL OR source = 'grok')
+               AND (source != 'grok' OR record_json IS NOT ?4)",
         )?;
         let mut clear = tx.prepare(
             "DELETE FROM inferences WHERE source = ? AND session_id = ? AND turn_id = ?",

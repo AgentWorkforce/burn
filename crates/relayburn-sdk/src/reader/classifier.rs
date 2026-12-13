@@ -61,6 +61,15 @@ static TOOL_ALIASES: phf::Map<&'static str, &'static str> = phf_map! {
     "resume_agent"      => "Task",
     "view_image"        => "Read",
     "read_mcp_resource" => "Read",
+    // Cursor and Grok
+    "edit_file"         => "Edit",
+    "run_terminal_cmd"  => "Bash",
+    "codebase_search"   => "Grep",
+    "Shell"             => "Bash",
+    "StrReplace"        => "Edit",
+    "ApplyPatch"        => "Edit",
+    "CallMcpTool"       => "Mcp",
+    "WebSearch"         => "WebFetch",
     // OpenCode (lowercase names)
     "read"     => "Read",
     "write"    => "Write",

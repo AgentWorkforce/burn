@@ -18,6 +18,7 @@ pub(super) fn emit_json(result: &HotspotsResult) -> std::io::Result<()> {
 
 pub(super) fn hotspots_result_to_json(result: &HotspotsResult) -> Value {
     match result {
+        HotspotsResult::Project { rows } => json!({ "byProject": rows }),
         HotspotsResult::Attribution(a) => attribution_to_json(a),
         HotspotsResult::Bash {
             rows,

@@ -1,5 +1,5 @@
 //! Per-file overhead attribution (`CLAUDE.md` for Claude Code, `AGENTS.md`
-//! for Codex/OpenCode). Rust port of `packages/analyze/src/overhead.ts`.
+//! for Codex, OpenCode, Cursor and Grok). Rust port of `packages/analyze/src/overhead.ts`.
 //!
 //! Composes the `claude_md` parser/attributor over harness-accurate startup
 //! instruction chains: each file declares which `SourceKind`s read it into
@@ -283,12 +283,19 @@ mod tests {
         assert!(files[4..]
             .iter()
             .all(|f| f.scope == OverheadFileScope::Project));
-        for file in &files[9..] {
-            assert_eq!(
-                file.applies_to,
-                vec![SourceKind::Codex, SourceKind::Opencode]
-            );
-        }
+        assert_eq!(
+            files[9].applies_to,
+            vec![
+                SourceKind::Codex,
+                SourceKind::Opencode,
+                SourceKind::Cursor,
+                SourceKind::Grok
+            ]
+        );
+        assert_eq!(
+            files[10].applies_to,
+            vec![SourceKind::Codex, SourceKind::Opencode]
+        );
     }
 
     #[test]
@@ -329,7 +336,12 @@ mod tests {
         let file = files.iter().find(|f| f.path == cwd_path).unwrap();
         assert_eq!(
             file.applies_to,
-            vec![SourceKind::Codex, SourceKind::Opencode]
+            vec![
+                SourceKind::Codex,
+                SourceKind::Opencode,
+                SourceKind::Cursor,
+                SourceKind::Grok
+            ]
         );
     }
 
@@ -364,7 +376,7 @@ mod tests {
                 .find(|f| f.path == agents_path)
                 .unwrap()
                 .applies_to,
-            vec![SourceKind::Opencode]
+            vec![SourceKind::Opencode, SourceKind::Cursor, SourceKind::Grok]
         );
         let claude_path = root.join("CLAUDE.md").to_string_lossy().into_owned();
         assert_eq!(
@@ -404,7 +416,10 @@ mod tests {
 
         let files = discover_fixture(home, &root);
         assert_eq!(files.len(), 1);
-        assert_eq!(files[0].applies_to, vec![SourceKind::Opencode]);
+        assert_eq!(
+            files[0].applies_to,
+            vec![SourceKind::Opencode, SourceKind::Cursor, SourceKind::Grok]
+        );
     }
 
     #[test]

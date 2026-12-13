@@ -195,10 +195,17 @@ fn claude_subagent_sidecars_are_billed_to_the_session_that_spawned_them() {
         "claude-sidecars/sidecar-session.jsonl",
         &format!("{project}/sidecar-session.jsonl"),
     );
-    sandbox.place(
+    let sidecars = sandbox.place(
         "claude-sidecars/sidecar-session",
         &format!("{project}/sidecar-session"),
     );
+    let child = sidecars.join("subagents/agent-a2.jsonl");
+    let text = fs::read_to_string(&child).unwrap();
+    fs::write(
+        child,
+        text.replace("/tmp/project", "/tmp/delegated-scratch"),
+    )
+    .unwrap();
     let mut ledger = sandbox.ledger();
     let report = sandbox.ingest(&mut ledger);
 
@@ -213,6 +220,35 @@ fn claude_subagent_sidecars_are_billed_to_the_session_that_spawned_them() {
     assert!(agents.contains(&None), "the root's own turns");
     assert!(agents.contains(&Some("a1".into())));
     assert!(agents.contains(&Some("a2".into())));
+    assert!(turns
+        .iter()
+        .all(|t| t.turn.project.as_deref() == Some("/tmp/project")));
+    // Simulate the pre-upgrade ledger with a child billed to its scratch directory.
+    let conn = rusqlite::Connection::open(ledger.burn_path()).unwrap();
+    conn.execute_batch(
+        "UPDATE turns SET project = '/tmp/scratch', project_key = 'old',
+            record_json = json_set(record_json, '$.project', '/tmp/scratch', '$.projectKey', 'old')
+         WHERE subagent_id = 'a2'",
+    )
+    .unwrap();
+    let mut cursors: serde_json::Value =
+        serde_json::from_str(&ledger.read_cursors().unwrap()).unwrap();
+    cursors
+        .as_object_mut()
+        .unwrap()
+        .remove("sourcesAndProjectsImported");
+    ledger.write_cursors(&cursors.to_string()).unwrap();
+    let report = sandbox.ingest(&mut ledger);
+    assert_eq!(report.appended_turns, 0);
+    let mut query = Query::for_session("sidecar-session");
+    query.project = Some("/tmp/project".into());
+    let repaired = ledger.query_turns(&query).unwrap();
+    assert_eq!(repaired.len(), turns.len());
+    assert!(repaired
+        .iter()
+        .zip(turns)
+        .all(|(after, before)| after.turn == before.turn));
+    assert_eq!(sandbox.ingest(&mut ledger).scanned_sessions, 0);
     assert!(ledger
         .query_turns(&Query::for_session("a1"))
         .unwrap()
@@ -872,5 +908,6 @@ fn an_opencode_launcher_stamp_lands_on_the_opencode_session_it_spawned() {
 }
 
 mod copilot;
+mod cursor_grok;
 mod fork_history;
 mod request_accounting;

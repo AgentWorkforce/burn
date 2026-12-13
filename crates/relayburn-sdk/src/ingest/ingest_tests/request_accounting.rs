@@ -72,10 +72,7 @@ fn codex_tokens(ledger: &Ledger) -> u64 {
         .query_turns(&Query::for_session(MANY))
         .unwrap()
         .iter()
-        .map(|t| {
-            let u = &t.turn.usage;
-            u.input + u.output + u.reasoning + u.cache_read
-        })
+        .map(|t| crate::session_metrics::turn_total_tokens(&t.turn))
         .sum()
 }
 
@@ -141,4 +138,97 @@ fn a_session_missing_from_the_store_keeps_its_task_accounting() {
     ingest_all(&mut ledger, &options).unwrap();
     assert_eq!(rows(&sandbox), before);
     assert_eq!(inference_ids(&ledger), ["turn_many_requests"]);
+}
+
+#[test]
+fn nested_subagents_and_codex_requests_roll_up_to_one_project() {
+    let sandbox = Sandbox::new();
+    let nested = "55555555-5555-5555-5555-555555555555";
+    sandbox.place(
+        "claude/nested-subagent.jsonl",
+        &format!(".claude/projects/-tmp-project/{nested}.jsonl"),
+    );
+    sandbox.place(
+        "codex/multi-turn.jsonl",
+        ".codex/sessions/2026/04/20/rollout-2026-04-20T02-00-00-sess_multi_1.jsonl",
+    );
+    let mut ledger = sandbox.ledger();
+    assert_eq!(sandbox.ingest(&mut ledger).ingested_sessions, 2);
+    // Three token_count events, one repeated snapshot and two distinct deltas.
+    let requests = ledger
+        .query_inferences(&Query::for_session("sess_multi_1"))
+        .unwrap();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].turn_id, "turn_multi_1");
+    assert_eq!(requests[1].turn_id, "turn_multi_2");
+    let by_project = |session| {
+        let crate::SummaryReport::Grouped(report) =
+            crate::summary_report(crate::SummaryReportOptions {
+                ledger_home: Some(sandbox.ledger_home()),
+                session,
+                mode: crate::SummaryReportMode::ByProject,
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected a project report")
+        };
+        assert_eq!(report.rows.len(), 1);
+        report.rows[0].total_tokens
+    };
+    // Parent and its two levels of subagents, then both harnesses together.
+    assert_eq!(by_project(Some(nested.into())), 25 + 38 + 52 + 54 + 28);
+    assert_eq!(by_project(None), 197 + 8700);
+}
+
+#[test]
+fn old_project_attribution_reaches_a_dormant_codex_child() {
+    let sandbox = Sandbox::new();
+    let day = ".codex/sessions/2026/04/23";
+    let parent = sandbox.place(
+        "codex/with-spawn-agent.jsonl",
+        &format!("{day}/rollout-2026-04-23T00-00-00-parent.jsonl"),
+    );
+    let child = sandbox.place(
+        "codex-delegated/subagent-child.jsonl",
+        &format!("{day}/rollout-2026-04-23T00-00-01-child.jsonl"),
+    );
+    let parent_text = fs::read_to_string(&parent).unwrap();
+    fs::write(
+        parent,
+        parent_text.replacen(
+            r#""cli_version":"0.121.0""#,
+            r#""git":{"repository_url":"git@github.com:acme/api.git"},"cli_version":"0.121.0""#,
+            1,
+        ),
+    )
+    .unwrap();
+    let child_text = fs::read_to_string(&child).unwrap();
+    fs::write(child, child_text.replace("/tmp/project", "/tmp/scratch")).unwrap();
+    let mut ledger = sandbox.ledger();
+    assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 2);
+    let expected = "github.com/acme/api";
+    let count = |l: &Ledger| {
+        l.query_turns(&Query {
+            project: Some(expected.into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .len()
+    };
+    assert_eq!(count(&ledger), 2);
+    connection(&sandbox).execute_batch(
+        "UPDATE turns SET project_key = NULL, record_json = json_remove(record_json, '$.projectKey')",
+    ).unwrap();
+    let mut cursors: serde_json::Value =
+        serde_json::from_str(&ledger.read_cursors().unwrap()).unwrap();
+    cursors
+        .as_object_mut()
+        .unwrap()
+        .remove("sourcesAndProjectsImported");
+    ledger.write_cursors(&cursors.to_string()).unwrap();
+    assert_eq!(count(&ledger), 0);
+    assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 0);
+    assert_eq!(count(&ledger), 2);
+    assert_eq!(sandbox.ingest(&mut ledger).scanned_sessions, 0);
 }

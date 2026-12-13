@@ -54,13 +54,7 @@ impl LedgerHandle {
         let mut costs = Vec::with_capacity(turns.len());
         for t in &turns {
             models.insert(t.model.clone());
-            let u = &t.usage;
-            total_tokens += u.input
-                + u.output
-                + u.reasoning
-                + u.cache_read
-                + u.cache_create_5m
-                + u.cache_create_1h;
+            total_tokens += crate::session_metrics::turn_total_tokens(t);
             if let Some(c) = cost_for_turn(t, &pricing) {
                 costs.push(c);
             }
@@ -184,6 +178,9 @@ pub struct SessionListEntry {
     /// ISO timestamp of the latest turn within the filter window.
     pub last_seen: String,
     pub turn_count: u64,
+    /// Billable tokens in this window. Reasoning inside output counts once.
+    #[serde(default)]
+    pub total_tokens: u64,
     #[serde(rename = "totalCostUSD")]
     pub total_cost_usd: f64,
     /// Distinct models observed in the session, sorted lexicographically.
@@ -270,6 +267,7 @@ struct SessionAccumulator {
     started_at: Option<String>,
     last_seen: Option<String>,
     turn_count: u64,
+    total_tokens: u64,
     cost_total: f64,
     project: Option<String>,
     models: BTreeSet<String>,
@@ -278,6 +276,7 @@ struct SessionAccumulator {
 impl SessionAccumulator {
     fn add_turn(&mut self, turn: &TurnRecord, pricing: &PricingTable) {
         self.turn_count += turn.request_count();
+        self.total_tokens += crate::session_metrics::turn_total_tokens(turn);
         match self.started_at.as_ref() {
             Some(cur) if cur.as_str() <= turn.ts.as_str() => {}
             _ => self.started_at = Some(turn.ts.clone()),
@@ -304,6 +303,7 @@ impl SessionAccumulator {
             started_at: self.started_at.unwrap_or_default(),
             last_seen: self.last_seen.unwrap_or_default(),
             turn_count: self.turn_count,
+            total_tokens: self.total_tokens,
             // Round to 6 decimals — same precision contract `session_cost`
             // uses, so the two surfaces are byte-comparable.
             total_cost_usd: (self.cost_total * 1_000_000.0).round() / 1_000_000.0,

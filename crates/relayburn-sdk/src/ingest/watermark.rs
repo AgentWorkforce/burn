@@ -24,6 +24,7 @@ const KEY: &str = "relayhistory";
 const STORE_KEY: &str = "relayhistoryStore";
 const PENDING_KEY: &str = "relayhistoryPending";
 const COPIES_KEY: &str = "copiedHistoryChecked";
+const SOURCES_PROJECTS_KEY: &str = "sourcesAndProjectsImported";
 
 /// Change kinds that move a session's records: its catalog row and its
 /// evidence. Prompt history, presences and connector observations do not.
@@ -42,6 +43,34 @@ fn cursors(ledger: &Ledger) -> Option<Value> {
 
 pub(super) fn stored(ledger: &Ledger) -> Option<Watermark> {
     serde_json::from_value(cursors(ledger)?.get(KEY)?.clone()).ok()
+}
+
+/// On upgrade, include the two newly supported harnesses and delegated
+/// work whose project an older ledger may have attributed to a scratch
+/// directory. Revisit their evidence once alongside ordinary changes.
+pub(super) fn backfill_sources_and_projects(
+    ledger: &Ledger,
+    store: &SessionStore,
+    changed: &mut BTreeSet<SessionIdentity>,
+) -> anyhow::Result<bool> {
+    if cursors(ledger).is_some_and(|c| c.get(SOURCES_PROJECTS_KEY) == Some(&json!(true))) {
+        return Ok(false);
+    }
+    // Uncatalogued identities include Claude sidecars and Codex child
+    // threads. Their own evidence can carry an inherited key.
+    let mut candidates = every_session(store)?;
+    let mut query = ai_hist::CatalogQuery::default();
+    query.scope = ai_hist::SessionScope::All;
+    for row in store.sessions(query) {
+        let row = row?;
+        if !matches!(row.source, ai_hist::Source::Cursor | ai_hist::Source::Grok)
+            && crate::source::canonical_project(&row).is_none()
+        {
+            candidates.remove(&SessionIdentity::new(row.source.as_str(), row.session_id));
+        }
+    }
+    changed.extend(candidates);
+    Ok(true)
 }
 
 /// The store database the ledger was last ingested from.
@@ -85,6 +114,7 @@ pub(super) fn store(
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}));
     cursors[KEY] = json!(watermark);
+    cursors[SOURCES_PROJECTS_KEY] = json!(true);
     cursors[STORE_KEY] = json!(store_db);
     cursors[PENDING_KEY] = pending_json(pending);
     ledger.write_cursors(&cursors.to_string())?;

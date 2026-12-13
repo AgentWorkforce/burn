@@ -17,12 +17,28 @@ pub(super) fn apply_edit_hashes(call: &mut ToolCall, input: &Value) {
     let hash = |key: &str| obj.get(key).and_then(Value::as_str).map(content_hash);
     match call.name.as_str() {
         "Edit" | "NotebookEdit" => {
-            call.edit_pre_hash = hash("old_string");
-            call.edit_post_hash = hash("new_string");
+            call.edit_pre_hash = hash("old_string").or_else(|| hash("old_str"));
+            call.edit_post_hash = hash("new_string").or_else(|| hash("new_str"));
         }
         "Write" => call.edit_post_hash = hash("content"),
         _ => {}
     }
+}
+
+/// Cursor's namespaced tools and Grok's command and path arguments.
+pub(super) fn canonical_target<'a>(name: &'a str, input: &Value) -> (&'a str, Option<String>) {
+    let name = crate::reader::normalize_tool_name(name.strip_prefix("functions.").unwrap_or(name));
+    let target = pick_target(name, input).or_else(|| {
+        let keys: &[&str] = match name {
+            "Read" | "Edit" | "Write" => &["path", "target_file", "relative_workspace_path"],
+            "Bash" => &["cmd"],
+            "Grep" | "WebFetch" => &["query"],
+            _ => &[],
+        };
+        keys.iter()
+            .find_map(|key| input.get(key)?.as_str().map(str::to_owned))
+    });
+    (name, target)
 }
 
 /// The argument that names what a call acts on.

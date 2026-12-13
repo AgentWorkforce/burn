@@ -13,109 +13,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod request_count;
+mod sources;
 mod stop_reason;
 
 use stop_reason::deserialize_optional_stop_reason;
 pub use stop_reason::StopReason;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum SourceKind {
-    ClaudeCode,
-    Codex,
-    Opencode,
-    CopilotCli,
-    AnthropicApi,
-    OpenaiApi,
-    GeminiApi,
-}
-
-impl SourceKind {
-    /// Kebab-case label as emitted on the wire (matches `#[serde(rename_all = "kebab-case")]`).
-    pub fn wire_str(&self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Opencode => "opencode",
-            Self::CopilotCli => "copilot-cli",
-            Self::AnthropicApi => "anthropic-api",
-            Self::OpenaiApi => "openai-api",
-            Self::GeminiApi => "gemini-api",
-        }
-    }
-}
-
-impl fmt::Display for SourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.wire_str())
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum RelationshipSourceKind {
-    ClaudeCode,
-    Codex,
-    Opencode,
-    CopilotCli,
-    AnthropicApi,
-    OpenaiApi,
-    GeminiApi,
-    SpawnEnv,
-    NativeClaude,
-    NativeOpencode,
-}
-
-impl RelationshipSourceKind {
-    /// Kebab-case label as emitted on the wire.
-    pub fn wire_str(&self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Opencode => "opencode",
-            Self::CopilotCli => "copilot-cli",
-            Self::AnthropicApi => "anthropic-api",
-            Self::OpenaiApi => "openai-api",
-            Self::GeminiApi => "gemini-api",
-            Self::SpawnEnv => "spawn-env",
-            Self::NativeClaude => "native-claude",
-            Self::NativeOpencode => "native-opencode",
-        }
-    }
-}
-
-impl fmt::Display for RelationshipSourceKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.wire_str())
-    }
-}
-
-/// Coarse harness identity. Mirrors `SourceKind` but exists as a separate type
-/// because some downstream consumers (CLI/SDK) want to talk about a "harness"
-/// without forcing an opinion on the underlying log format.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Harness {
-    ClaudeCode,
-    Codex,
-    Opencode,
-}
-
-impl Harness {
-    pub fn wire_str(&self) -> &'static str {
-        match self {
-            Self::ClaudeCode => "claude-code",
-            Self::Codex => "codex",
-            Self::Opencode => "opencode",
-        }
-    }
-}
-
-impl fmt::Display for Harness {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.wire_str())
-    }
-}
+pub use sources::{Harness, RelationshipSourceKind, SourceKind};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -320,7 +224,7 @@ pub struct TurnRecord {
     pub message_id: String,
     pub turn_index: u64,
     /// Model API requests this record represents: set for a Codex task
-    /// (`Some(0)` when it made none), `None` for a one-request turn. Read it
+    /// or a superseded Grok span (`Some(0)`), `None` for one request. Read it
     /// through [`TurnRecord::request_count`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request_count: Option<u64>,

@@ -528,52 +528,8 @@ pub(super) fn emit_human(
         return Ok(());
     }
 
-    let header_label = if report.group_by == SummaryGroupBy::Tag {
-        "value"
-    } else {
-        report.group_by.wire_str()
-    };
-    let header = vec![
-        header_label.to_string(),
-        "turns".into(),
-        "input".into(),
-        "output".into(),
-        "reasoning".into(),
-        "cacheRead".into(),
-        "cacheCreate".into(),
-        "cost".into(),
-    ];
-    let mut rendered: Vec<Vec<String>> = vec![header];
-    let mut any_partial = false;
-    for r in &report.rows {
-        if cell_is_partial(&r.coverage.input)
-            || cell_is_partial(&r.coverage.output)
-            || cell_is_partial(&r.coverage.reasoning)
-            || cell_is_partial(&r.coverage.cache_read)
-            || cell_is_partial(&r.coverage.cache_create)
-        {
-            any_partial = true;
-        }
-        rendered.push(vec![
-            r.label.clone(),
-            format_uint(r.turns),
-            coverage_cell(r.usage.input, &r.coverage.input),
-            coverage_cell(r.usage.output, &r.coverage.output),
-            coverage_cell(r.usage.reasoning, &r.coverage.reasoning),
-            coverage_cell(r.usage.cache_read, &r.coverage.cache_read),
-            coverage_cell(
-                r.usage.cache_create_5m + r.usage.cache_create_1h,
-                &r.coverage.cache_create,
-            ),
-            grouped_cost_cell(
-                report.group_by,
-                &report.unpriced_models,
-                &r.label,
-                r.cost.total,
-            ),
-        ]);
-    }
-    lines.push(render_table(&rendered));
+    let (table, any_partial) = grouped_table(report);
+    lines.push(table);
     lines.push(String::new());
 
     lines.extend(context_efficiency_session_lines(&report.context_efficiency));

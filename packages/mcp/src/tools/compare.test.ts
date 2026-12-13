@@ -24,14 +24,14 @@ describe('createCompareTool', () => {
       compare: async (opts) => {
         assert.deepEqual(opts, {
           models: ['a', 'b'], project: '/repo', since: '4w', workflow: 'review',
-          agent: 'worker', provider: ['anthropic'], minSample: 2, minFidelity: 'partial',
+          agent: 'worker', provider: ['anthropic'], per: 'turn', minSample: 2, minFidelity: 'partial',
         });
         return expected;
       },
     });
     assert.deepEqual(await tool.handler({
       models: ['a', 'b'], project: '/repo', since: '4w', workflow: 'review',
-      agent: 'worker', provider: ['anthropic'], minSample: 2, minFidelity: 'partial',
+      agent: 'worker', provider: ['anthropic'], per: 'turn', minSample: 2, minFidelity: 'partial',
     }), { ...expected, ledgerFreshness });
   });
 

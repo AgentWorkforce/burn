@@ -243,6 +243,12 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
     }
 }
 
+/// A partial average would misrepresent the cost of unpriced requests.
+pub(crate) fn cost_per_request(cost: Option<f64>, requests: u64) -> Option<f64> {
+    cost.filter(|_| requests > 0)
+        .map(|total| total / requests as f64)
+}
+
 fn to_cell(acc: Option<&Accum>, min_sample: u64) -> CompareCell {
     let Some(acc) = acc else {
         return empty_cell();
@@ -256,11 +262,10 @@ fn to_cell(acc: Option<&Accum>, min_sample: u64) -> CompareCell {
         one_shot_turns: acc.one_shot_turns,
         priced_turns: acc.priced_turns,
         total_cost: acc.total_cost,
-        // `cost_per_turn` is `None` unless every request in this cell is
-        // priced — a partial average would misrepresent unknown cost — and
-        // there is at least one request to average over.
-        cost_per_turn: (acc.turns > 0 && acc.priced_turns == acc.turns)
-            .then(|| acc.total_cost / acc.turns as f64),
+        cost_per_turn: cost_per_request(
+            (acc.priced_turns == acc.turns).then_some(acc.total_cost),
+            acc.turns,
+        ),
         one_shot_rate: if acc.edit_turns > 0 {
             Some(acc.one_shot_turns as f64 / acc.edit_turns as f64)
         } else {

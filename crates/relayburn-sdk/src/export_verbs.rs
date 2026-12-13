@@ -230,6 +230,35 @@ mod tests {
     }
 
     #[test]
+    fn search_escapes_literal_markup_and_entities_before_marking_matches() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut handle = open_handle(&tmp);
+        handle
+            .raw_mut()
+            .append_content(&[
+                make_content("ses_a", "m1", "<b>already tagged</b> & &lt;b&gt; needle"),
+                make_content("ses_b", "m2", "needle"),
+            ])
+            .unwrap();
+
+        let mut opts = SearchQueryOptions::new("need*");
+        opts.session_id = Some("ses_a".into());
+        let hits = handle.search(opts).unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0]
+            .snippet
+            .contains("&lt;b&gt;already tagged&lt;/b&gt; &amp; &amp;lt;b&amp;gt; <b>needle</b>"));
+
+        let opts = SearchQueryOptions::new(r#""already tagged" AND needle"#);
+        let hits = handle.search(opts).unwrap().hits;
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0]
+            .snippet
+            .contains("&lt;b&gt;<b>already tagged</b>&lt;/b&gt;"));
+        assert!(hits[0].snippet.contains("<b>needle</b>"));
+    }
+
+    #[test]
     fn search_respects_limit_and_session_filter() {
         let tmp = tempfile::TempDir::new().unwrap();
         let mut handle = open_handle(&tmp);

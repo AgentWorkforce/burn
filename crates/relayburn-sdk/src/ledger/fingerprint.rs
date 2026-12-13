@@ -35,8 +35,7 @@ fn short_sha256(input: &str) -> String {
 }
 
 /// `sha256("source|sessionId|messageId")[..16]`.
-#[cfg(test)]
-pub fn turn_id_fingerprint(t: &TurnRecord) -> String {
+pub(crate) fn turn_id_fingerprint(t: &TurnRecord) -> String {
     short_sha256(&format!(
         "{}|{}|{}",
         t.source.wire_str(),
@@ -95,6 +94,15 @@ pub fn user_turn_id_fingerprint(r: &UserTurnRecord) -> String {
 /// prefix of the first tool call's args hash. Two turns under different
 /// messageIds whose shape exactly matches collapse to one row.
 pub fn turn_content_fingerprint(t: &TurnRecord) -> String {
+    // Cursor and Grok can share a timestamp across many messages, even
+    // when none has usage or a model. Their stable source identities
+    // distinguish those messages without coalescing unrelated sessions.
+    if matches!(
+        t.source,
+        crate::reader::SourceKind::Cursor | crate::reader::SourceKind::Grok
+    ) {
+        return turn_id_fingerprint(t);
+    }
     let first_tool_prefix = match t.tool_calls.first() {
         Some(call) if !call.args_hash.is_empty() => {
             let n = call.args_hash.len().min(4);

@@ -26,7 +26,7 @@ pub(super) fn catalog_entry() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
-                "harness": { "type": "string", "enum": ["claude-code", "claude", "codex", "opencode"], "description": "Harness that recorded the session." },
+                "harness": { "type": "string", "enum": ["claude-code", "claude", "codex", "opencode", "cursor", "grok"], "description": "Harness that recorded the session." },
                 "sessionId": { "type": "string", "description": "Session id, resolved through relayhistory. Omit to use the server registered session." },
                 "path": { "type": "string", "description": "Session artifact to analyze instead: a Claude Code or Codex transcript, or an OpenCode storage/session/<scope>/<id>.json." },
                 "storeDbPath": { "type": "string", "description": "ai-hist database that resolves sessionId." },
@@ -57,6 +57,8 @@ fn options(args: &Value, default_session: Option<&str>) -> Result<AnalyzeSession
         Some("claude-code" | "claude") => Harness::ClaudeCode,
         Some("codex") => Harness::Codex,
         Some("opencode") => Harness::Opencode,
+        Some("cursor") => Harness::Cursor,
+        Some("grok") => Harness::Grok,
         Some(other) => return Err(format!("{TOOL}: unknown harness {other}")),
         None => return Err(format!("{TOOL}: harness is required")),
     };
@@ -111,7 +113,7 @@ mod tests {
     fn invalid_inputs_are_tool_errors() {
         for (args, message) in [
             (json!({}), "harness is required"),
-            (json!({ "harness": "cursor" }), "unknown harness cursor"),
+            (json!({ "harness": "other" }), "unknown harness other"),
             (json!({ "harness": "codex" }), "no registered session"),
             (
                 json!({ "harness": "codex", "path": "/x", "sessionId": "s" }),

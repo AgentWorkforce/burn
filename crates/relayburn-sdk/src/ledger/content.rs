@@ -3,9 +3,9 @@
 //! The body field is the JSON-encoded `ContentRecord` payload — same
 //! shape we'd have written to a 1.x JSONL sidecar. FTS5 tokenizes that
 //! body on insert so phrase / boolean / NEAR queries land on tool
-//! results, assistant text, etc. Snippets returned by `search` highlight
-//! the matched span using `<b>…</b>` tags by default; callers can
-//! re-render them however they like.
+//! results, assistant text, etc. Snippets returned by `search` reserve
+//! `<b>…</b>` for matched spans. Source text is escaped before these
+//! markers are inserted, including literal tags and entities.
 //!
 //! Pruning is mtime-bucketed: the `created_at` timestamp on each row is
 //! the wall-clock at the moment we appended it. We don't try to model
@@ -31,17 +31,23 @@ pub struct SearchHit {
     pub source: String,
     /// FTS5 BM25 rank (lower = better match).
     pub rank: f64,
-    /// `<b>…</b>`-highlighted snippet around the matching tokens.
+    /// `<b>…</b>` marks matches. Source `&`, `<`, `>` use `&amp;`, `&lt;`, `&gt;`.
     pub snippet: String,
 }
 
+/// Query and optional session scope for full-text content search.
+#[derive(Debug)]
 pub struct SearchOptions<'a> {
+    /// SQLite FTS5 expression.
     pub query: &'a str,
+    /// Maximum number of ranked hits to return.
     pub limit: usize,
+    /// Restrict matches to one session when specified.
     pub session_id: Option<&'a str>,
 }
 
 impl<'a> SearchOptions<'a> {
+    /// Search all sessions with the default hit limit.
     pub fn new(query: &'a str) -> Self {
         Self {
             query,
@@ -49,6 +55,23 @@ impl<'a> SearchOptions<'a> {
             session_id: None,
         }
     }
+}
+
+// content.body is JSON. Raw U+0001 and U+0002 cannot occur even when
+// the original transcript contains these characters (serde escapes them).
+fn format_snippet(marked: &str) -> String {
+    let mut snippet = String::with_capacity(marked.len());
+    for ch in marked.chars() {
+        match ch {
+            '\x01' => snippet.push_str("<b>"),
+            '\x02' => snippet.push_str("</b>"),
+            '&' => snippet.push_str("&amp;"),
+            '<' => snippet.push_str("&lt;"),
+            '>' => snippet.push_str("&gt;"),
+            _ => snippet.push(ch),
+        }
+    }
+    snippet
 }
 
 pub(crate) fn search(conn: &Connection, opts: SearchOptions<'_>) -> Result<Vec<SearchHit>> {
@@ -61,7 +84,7 @@ pub(crate) fn search(conn: &Connection, opts: SearchOptions<'_>) -> Result<Vec<S
     })?;
     let mut sql = String::from(
         "SELECT c.session_id, c.message_id, c.source, bm25(content_fts), \
-                snippet(content_fts, 0, '<b>', '</b>', '…', 16) \
+                snippet(content_fts, 0, char(1), char(2), '…', 16) \
          FROM content_fts \
          JOIN content c ON c.rowid = content_fts.rowid \
          WHERE content_fts MATCH ?",
@@ -77,35 +100,29 @@ pub(crate) fn search(conn: &Connection, opts: SearchOptions<'_>) -> Result<Vec<S
     sql.push_str(" ORDER BY rank LIMIT ?");
 
     let mut stmt = conn.prepare(&sql)?;
-    let rows = if let Some(sid) = opts.session_id {
-        stmt.query_map(params![opts.query, sid, limit], |r| {
-            Ok(SearchHit {
-                session_id: r.get(0)?,
-                message_id: r.get(1)?,
-                source: r.get(2)?,
-                rank: r.get::<_, f64>(3)?,
-                snippet: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-    } else {
-        stmt.query_map(params![opts.query, limit], |r| {
-            Ok(SearchHit {
-                session_id: r.get(0)?,
-                message_id: r.get(1)?,
-                source: r.get(2)?,
-                rank: r.get::<_, f64>(3)?,
-                snippet: r.get(4)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?
+    let read_hit = |r: &rusqlite::Row<'_>| {
+        Ok(SearchHit {
+            session_id: r.get(0)?,
+            message_id: r.get(1)?,
+            source: r.get(2)?,
+            rank: r.get(3)?,
+            snippet: format_snippet(&r.get::<_, String>(4)?),
+        })
     };
-    Ok(rows)
+    let rows = if let Some(sid) = opts.session_id {
+        stmt.query_map(params![opts.query, sid, limit], read_hit)?
+    } else {
+        stmt.query_map(params![opts.query, limit], read_hit)?
+    };
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
+/// Volume of content removed by a prune operation.
 #[derive(Debug, Clone, Default)]
 pub struct PruneStats {
+    /// Number of deleted content records.
     pub rows_deleted: usize,
+    /// Total encoded body size of deleted records in bytes.
     pub bytes_freed: i64,
 }
 

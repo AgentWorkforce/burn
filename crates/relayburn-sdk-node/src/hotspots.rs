@@ -11,7 +11,7 @@ use crate::{bigint_to_u64, maybe_path, sdk_err, BigIntPromoting, BurnError, SDK_
 
 /// Mirror of `sdk::HotspotsGroupBy`. Wire values match
 /// The Node facade's
-/// `'attribution' | 'bash' | 'bash-verb' | 'file' | 'subagent' |
+/// `'attribution' | 'bash' | 'bash-verb' | 'file' | 'subagent' | 'project' |
 /// 'findings'` literal union.
 #[napi(string_enum = "kebab-case")]
 pub enum HotspotsGroupBy {
@@ -20,6 +20,8 @@ pub enum HotspotsGroupBy {
     BashVerb,
     File,
     Subagent,
+    /// Partition attribution or findings by project.
+    Project,
     Findings,
 }
 
@@ -30,6 +32,7 @@ impl From<HotspotsGroupBy> for sdk::HotspotsGroupBy {
             HotspotsGroupBy::Bash => sdk::HotspotsGroupBy::Bash,
             HotspotsGroupBy::BashVerb => sdk::HotspotsGroupBy::BashVerb,
             HotspotsGroupBy::File => sdk::HotspotsGroupBy::File,
+            HotspotsGroupBy::Project => sdk::HotspotsGroupBy::Project,
             HotspotsGroupBy::Subagent => sdk::HotspotsGroupBy::Subagent,
             HotspotsGroupBy::Findings => sdk::HotspotsGroupBy::Findings,
         }

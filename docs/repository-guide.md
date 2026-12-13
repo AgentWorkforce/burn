@@ -1,7 +1,7 @@
 ![relayburn](../burn-readme-banner.png)
 
 Understand how you're spending tokens in agent CLIs. Burn reads Claude Code,
-Codex, OpenCode, and GitHub Copilot CLI sessions through
+Codex, OpenCode, GitHub Copilot CLI, Cursor and Grok CLI sessions through
 [relayhistory](https://github.com/AgentWorkforce/relayhistory) into a local
 ledger, then shows cost by model, provider, tool, file, workflow, agent,
 session, and overhead file. Subagent spend is billed to the session that
@@ -59,6 +59,8 @@ tokens they used, and what they cost.
 | `--workflow <id>` | Limit to turns folded under a `workflowId` enrichment stamp. |
 | `--tag k=v` | Filter by folded enrichment tag. Repeatable; all tags must match. |
 | `--group-by-tag <key>` | Group totals by a folded enrichment tag value. |
+| `--group-by <project\|harness>` | Group by canonical project key (falling back to the path) or by harness. Both support time buckets. |
+| `--per <request\|turn>` | Count each Codex model request by default, or count an entire task once in grouped summaries. |
 | `--by-provider` | Group totals by provider instead of model. |
 | `--by-tool` | Attribute each turn's ingest cost to the preceding tool calls. |
 | `--by-subagent-type` | Group totals by subagent type. |
@@ -82,13 +84,33 @@ tokens they used, and what they cost.
 | `burn summary --since 24h --bucket 1h` | Hourly usage and cost for the last day. |
 | `burn summary --tag persona=code-reviewer` | Cost for sessions stamped with that persona tag. |
 | `burn summary --group-by-tag persona` | Cost grouped by persona value. |
+| `burn summary --group-by project --per turn` | Group spend and task counts by project across harnesses. |
+| `burn summary --group-by harness --since 7d --bucket 1d` | Daily usage and cost by harness. |
+
+In grouped summary JSON, `requests` counts model calls and `turnRecords`
+counts stored turns. A Codex task can make several requests. Use `--per turn`
+to count each task once in CLI `turns` (SDK `turnCount`) and the row totals. The `totalTokens`
+and cost totals stay the same. The `costPerRequest` field always uses the
+request count and is null when pricing is incomplete or there are no requests.
 
 When turns in scope recorded a reasoning effort, the grouped summary adds a
 `reasoning effort` table (turns, tokens, reasoning tokens, cost per level;
 JSON `reasoningEfforts`).
 
-Synthetic-routed models are recognized from `hf:*`,
-`accounts/fireworks/models/*`, and `synthetic/*`.
+### Provider attribution
+
+Burn keeps the original model ID in the ledger. At query time it recognizes
+Synthetic (`hf:*`, `accounts/fireworks/models/*`, `synthetic/*`),
+`openrouter/[owner/]model`, `together/owner/model`,
+`replicate/owner/model[:hex-version]` and `groq/[owner/]model`. A plain
+`anthropic/model` stays attributed to Anthropic.
+
+An exact priced ID takes precedence. For an explicit router, Burn looks
+for the router’s listing under the qualified and bare IDs before falling
+back to the shared price table. For example, `openrouter/anthropic/sonnet`
+appears under `openrouter` even if only `sonnet` has a price.
+To extend these rules, add a prefix and normalizer in the SDK’s
+`analyze/provider_reattribution.rs` and test both grouping and cost.
 
 ## `burn analyze`
 
@@ -99,9 +121,9 @@ straight from a transcript file.
 
 | Option | What it does |
 |---|---|
-| `<source> <session-id>` | Look the session up by id (`claude`, `codex`, or `opencode`), discovering that harness's sessions on demand. |
-| `--path <file>` | Analyze a session artifact instead: a Claude Code or Codex transcript, or an OpenCode `storage/session/<scope>/<id>.json`. Nothing is persisted. |
-| `--harness <harness>` | Format of `--path`; inferred from the file name when omitted (`rollout-*` is Codex, `.json` is OpenCode, else Claude Code). |
+| `<source> <session-id>` | Look the session up by id (`claude`, `codex`, `opencode`, `cursor` or `grok`), discovering that harness's sessions on demand. |
+| `--path <file>` | Analyze a session artifact instead: a Claude Code, Codex or Cursor transcript, a Grok `chat_history.jsonl`, or an OpenCode `storage/session/<scope>/<id>.json`. Nothing is persisted. |
+| `--harness <harness>` | Format of `--path`; inferred for standard paths. Use an explicit harness for renamed transcripts. |
 | `--store-db <path>` | relayhistory (ai-hist) database that resolves ids. |
 | `--home <dir>` | Provider home searched for the session, instead of `$HOME`. |
 | `--project <dir>` | Project whose instruction files to price; defaults to the session's working directory. |
@@ -203,7 +225,12 @@ per-provider/model breakdown. Costs are integer USD micros. A cost is `null`
 when any contributing turn is unpriced, so consumers such as Cloud never
 mistake unknown spend for free usage.
 
-Supported harness values are `claude-code` (or `claude`), `codex`, and
+Use `--harness cursor` with an agent transcript or `--harness grok` with
+the session’s `chat_history.jsonl`. For Grok, keep `summary.json` and
+`updates.jsonl` alongside the transcript when available. A direct file read
+omits the installation-wide unified log. Use the store for full history.
+
+Other supported values are `claude-code` (or `claude`), `codex` and
 `opencode`. Use `--pricing <models.dev.json>` to overlay custom rates.
 
 ## `burn search`
@@ -221,9 +248,12 @@ prefix terms such as `mem*`.
 
 In JSON, `truncated: true` means the returned hit count reached `limit`, so
 more matches may exist; it does not guarantee that results were omitted.
-JSON snippets retain literal `<b>` match markers. Until
-[#516](https://github.com/AgentWorkforce/burn/issues/516) lands, stored content
-that already contains `<b>` tags can display ambiguously in human snippet mode.
+
+In SDK and JSON snippets, only matches use `<b>…</b>`. Source text uses
+`&amp;`, `&lt;`, and `&gt;` for literal `&`, `<`, and `>`. To display plain text,
+remove the match markers first, then decode those three entities once.
+Human output preserves the original tags and bolds only matches when color
+is enabled.
 
 | Example | Result |
 |---|---|
@@ -245,7 +275,7 @@ subagents.
 | `--workflow <id>` | Limit to turns folded under a `workflowId` enrichment stamp. |
 | `--provider <csv>` | Restrict to providers (case-insensitive CSV — e.g. `anthropic,openai`). |
 | `--all` | Show every row instead of the top 10. |
-| `--group-by <dim>` | Focus one rollup: `attribution`, `bash`, `bash-verb`, `file`, or `subagent`. |
+| `--group-by <dim>` | Select `attribution`, `bash`, `bash-verb`, `file`, `subagent`, or `project`. Project grouping also works with `--patterns` and `--findings`. |
 | `--patterns [csv]` | Run hotspot-pattern detectors instead of the attribution view. Pass without a value to enable every detector, or pass a CSV (e.g. `retry-loop,failure-run`). |
 | `--findings` | Emit the unified findings table instead of the per-detector grouping. Implies `--patterns` if not already set. |
 | `--rank-by <cost\|bytes>` | Rank per-tool tables by USD or raw output bytes. Default: `cost`. |
@@ -258,6 +288,7 @@ subagents.
 | `burn hotspots --since 7d` | Top costly files, bash commands, and subagents for the week. |
 | `burn hotspots --all --project .` | Full project hotspot list. |
 | `burn hotspots --group-by bash-verb --since 7d` | Bash verbs ranked by cost. |
+| `burn hotspots --group-by project --findings` | Findings for each project, ordered by project token usage. |
 | `burn hotspots --session demo-session` | Restrict the standard attribution view to one session. |
 | `burn hotspots --patterns retry-loop,failure-run` | Surface retry/failure hotspot findings only. |
 | `burn hotspots --findings --since 7d` | Unified severity-ranked findings list across every detector. |
@@ -294,8 +325,9 @@ attributes cached prompt cost to files and headed sections.
 | `burn overhead trim --json` | Structured trim recommendations with projected savings and unified diffs. |
 | `burn overhead deltas --top 10 --owner main` | Largest context-window increases on the main conversation rail. |
 
-Harnesses pay for different files: Claude Code pays for `CLAUDE.md`; Codex and
-OpenCode pay for `AGENTS.md`.
+Burn attributes `CLAUDE.md` to Claude Code and `AGENTS.md` to Codex,
+OpenCode, Cursor and Grok. Conditional Cursor rules and Grok prompt
+context files are outside this estimate.
 
 ## `burn compare`
 
@@ -313,6 +345,7 @@ testing, review, exploration, docs, and refactoring.
 | `--agent <id>` | Limit to turns folded with stamp `agentId=<id>`. |
 | `--provider <csv>` | Comma-separated effective providers (case-insensitive). |
 | `--min-sample <n>` | Flag cells below the sample threshold. Default: `5`. |
+| `--per <request\|turn>` | Compare per-request or per-task cost for Codex. Defaults to `request`. |
 | `--fidelity <class>` | Minimum data quality: `full`, `usage-only`, `aggregate-only`, `cost-only`, or `partial`. |
 | `--include-partial` | Include every turn. Shorthand for `--fidelity partial`. |
 | `--json` | Emit a stable JSON object. |
@@ -320,10 +353,10 @@ testing, review, exploration, docs, and refactoring.
 | `--bucket <duration>` | Emit a time series across `--since` instead of one comparison. |
 | `--no-archive` | Accepted for CLI parity; it is a no-op because the Rust SDK is SQLite-native. |
 
-Turn counts and cost per turn are per model request, in `burn compare` as in
-`burn summary` and `burn sessions`: a Codex turn is one task and counts each
-API call it made, every other harness's turn is one call. `--min-sample`
-counts turn records.
+By default, `burn compare`, `burn summary`, and `burn sessions` count each
+model request in a Codex task. In `compare` and grouped `summary` reports,
+`--per turn` counts each Codex task once. Other harnesses keep their usual
+counts. `--min-sample` always counts stored turn records.
 
 `burn compare` reads the ledger as-is — it does not run an ingest sweep first.
 Run `burn ingest && burn compare claude-sonnet-4-6,claude-haiku-4-5 --since
@@ -341,10 +374,18 @@ Run `burn summary` to discover model IDs present in your ledger.
 
 ## `burn ingest`
 
-`burn ingest` syncs the relayhistory store (Claude Code, Codex, OpenCode, and
-GitHub Copilot CLI sessions) and appends every session it changed since the
+`burn ingest` syncs the relayhistory store (Claude Code, Codex, OpenCode,
+GitHub Copilot CLI, Cursor and Grok CLI sessions) and appends every session it changed since the
 ledger's last ingest. Reporting commands that refresh the ledger run the same
 step.
+
+Cursor transcripts live under `~/.cursor/projects/<project>/agent-transcripts/`.
+Grok CLI stores its sessions under `~/.grok/sessions/`. On upgrade, Burn
+checks existing sessions from these sources even when the ledger already
+has a sync watermark. It uses measured counters when present. A Grok
+context-window snapshot alone cannot establish billed usage. Turns missing
+usage or a model rate remain unpriced. Use `--by-provider` with `burn summary`
+to see the `cursor` and `xai` defaults. Explicit router prefixes take precedence.
 
 GitHub Copilot CLI needs no setup: its session journals under
 `~/.copilot/session-state/` (or `$COPILOT_HOME`) are read retroactively. Copilot
@@ -431,7 +472,9 @@ harness logs.
 `burn sessions list` prints recent sessions newest-first. The default window is
 seven days and the default limit is 20 rows. Use `--project`, `--grep`,
 `--since`, and `--limit` to narrow or widen the list; `--json` returns the same
-records for scripts.
+records for scripts. The `tokens` column and JSON `totalTokens` field include
+cached tokens and count reasoning tokens only once when the harness already
+includes them in output tokens.
 
 ```bash
 burn sessions list --since 30d --limit 10
@@ -723,7 +766,7 @@ session.
 
 ### What does `burn ingest` do?
 
-Each harness (Claude Code, Codex, OpenCode, GitHub Copilot CLI) writes its own session transcripts
+Each supported harness writes its own session transcripts
 to disk in its own format. relayhistory reads those into one session store;
 `burn ingest` syncs that store, derives burn's turns, costs, and activity from
 what changed, and writes them into burn's local SQLite ledger so the query

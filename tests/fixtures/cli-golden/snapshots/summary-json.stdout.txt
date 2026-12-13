@@ -4,6 +4,9 @@
     "appendedTurns": 0
   },
   "turns": 7,
+  "turnRecords": 7,
+  "requests": 7,
+  "costPerRequest": null,
   "contextEfficiency": {
     "contextTokens": 33000,
     "outputTokens": 1450,
@@ -84,6 +87,7 @@
     {
       "model": "claude-sonnet-4-6",
       "turns": 4,
+      "totalTokens": 25630,
       "usage": {
         "input": 5100,
         "output": 830,
@@ -105,6 +109,7 @@
     {
       "model": "claude-haiku-4-5",
       "turns": 2,
+      "totalTokens": 6420,
       "usage": {
         "input": 1700,
         "output": 220,
@@ -126,6 +131,7 @@
     {
       "model": "gpt-5-codex",
       "turns": 1,
+      "totalTokens": 2400,
       "usage": {
         "input": 2000,
         "output": 400,

@@ -310,11 +310,12 @@ if (!nativeBinding) {
   throw new Error(`Failed to load native binding`)
 }
 
-const { HotspotsGroupBy, hotspots, priceUsage, measureSession, analyzeSession, capabilities, summaryReport, summaryTimeseries, BurnErrorCode, ledgerFreshness, PendingStampHarness, writePendingStamp, writeStamp, summary, sessionCost, fingerprint, turnSpanTree, sessionSpanTrees, flowGraph, contextDelta, OverheadFileKind, overhead, overheadTrim, compare, search, exportLedger, exportStamps, ingest, ledgerOpen } = nativeBinding
+const { HotspotsGroupBy, hotspots, priceUsage, PendingStampHarness, measureSession, analyzeSession, capabilities, summaryReport, summaryTimeseries, BurnErrorCode, ledgerFreshness, writePendingStamp, writeStamp, summary, sessionCost, fingerprint, turnSpanTree, sessionSpanTrees, flowGraph, contextDelta, OverheadFileKind, overhead, overheadTrim, compare, search, exportLedger, exportStamps, ingest, ledgerOpen } = nativeBinding
 
 module.exports.HotspotsGroupBy = HotspotsGroupBy
 module.exports.hotspots = hotspots
 module.exports.priceUsage = priceUsage
+module.exports.PendingStampHarness = PendingStampHarness
 module.exports.measureSession = measureSession
 module.exports.analyzeSession = analyzeSession
 module.exports.capabilities = capabilities
@@ -322,7 +323,6 @@ module.exports.summaryReport = summaryReport
 module.exports.summaryTimeseries = summaryTimeseries
 module.exports.BurnErrorCode = BurnErrorCode
 module.exports.ledgerFreshness = ledgerFreshness
-module.exports.PendingStampHarness = PendingStampHarness
 module.exports.writePendingStamp = writePendingStamp
 module.exports.writeStamp = writeStamp
 module.exports.summary = summary

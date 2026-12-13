@@ -109,7 +109,7 @@ pub(crate) use delegated::{
     claude_children, delegated_children, records_with_children, split_delegated,
     summary_subagent_counts,
 };
-pub(crate) use relayhistory::{records_from_evidence, source_kind};
+pub(crate) use relayhistory::{canonical_project, records_from_evidence, source_kind};
 
 /// The evidence burn derives records from: everything but the prompt log
 /// and commit links, which no record reads.

@@ -1,26 +1,10 @@
-//! Synthetic-provider detection / cross-collector reattribution. Rust port of
-//! `packages/analyze/src/provider-reattribution.ts`.
-//!
-//! Synthetic.new is a router that lets users invoke models from various
-//! underlying providers via prefixed model IDs (e.g. `hf:deepseek-ai/...`,
-//! `accounts/fireworks/models/...`). When a Claude Code or OpenCode session
-//! uses a Synthetic-routed model, the model ID in the session log carries a
-//! Synthetic-style prefix but the session data lives in the harness's normal
-//! store. To attribute that traffic correctly burn applies rule-based
-//! reattribution at query time — never at ledger-write time, so the raw model
-//! string stays revisitable as the rule set evolves.
-//!
-//! This is the extension point for future aggregator detectors (OpenRouter,
-//! etc.). Add a [`ProviderRule`] to a callsite-specific rule set — or spread
-//! [`default_rules`] into a `Vec` and append your own — and the resolver
-//! picks it up.
-
-use std::sync::LazyLock;
-
-use regex::Regex;
+//! Identify explicit router prefixes without changing stored model IDs.
+//! Synthetic accepts accounts/fireworks/models/, synthetic/ and hf:.
+//! OpenRouter, Together, Replicate and Groq require their own prefix.
+//! A bare owner/model pair never establishes which router was used.
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ProviderResolution {
+pub(crate) struct ProviderResolution {
     /// Resolved provider label (e.g. `"synthetic"`). `None` when no rule
     /// matched — callers fall back to whatever provider their data source
     /// already implies.
@@ -32,109 +16,97 @@ pub struct ProviderResolution {
     pub matched_rule: Option<String>,
 }
 
-/// Pattern used by a [`ProviderRule`]. Mirrors the TS `string | RegExp`
-/// pattern field: literal prefixes use `Prefix` and behave like
-/// `String.prototype.startsWith`; regex patterns must include a single
-/// capturing group whose first capture is the normalized model id.
-#[derive(Debug, Clone)]
-pub enum ProviderPattern {
-    // Constructed only via the test-only `ProviderRule::prefix` helper, but
-    // matched by the always-compiled `apply_rule` resolver below.
-    #[cfg_attr(not(test), allow(dead_code))]
-    Prefix(String),
-    Regex(Regex),
-}
-
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct ProviderRule {
-    /// Stable identifier; appears in [`ProviderResolution::matched_rule`] and
-    /// is used to dedupe / replace rules when callers extend
-    /// [`default_rules`].
-    pub name: String,
-    /// Provider label to assign when the rule fires.
-    pub provider: String,
-    /// Either a literal prefix (matched via `starts_with`) or a regex with
-    /// at least one capturing group whose first capture is the normalized
-    /// model.
-    pub pattern: ProviderPattern,
+    name: &'static str,
+    provider: &'static str,
+    prefix: &'static str,
+    normalize: fn(&str) -> Option<&str>,
 }
 
-impl ProviderRule {
-    /// Build a literal-prefix rule. The rule fires when the model string
-    /// starts with `prefix`; the normalized model is the residual after the
-    /// prefix. Test-only since the published custom-rule surface was retired.
-    #[cfg(test)]
-    pub fn prefix(
-        name: impl Into<String>,
-        provider: impl Into<String>,
-        prefix: impl Into<String>,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            provider: provider.into(),
-            pattern: ProviderPattern::Prefix(prefix.into()),
+fn bare(id: &str) -> Option<&str> {
+    (!id.is_empty() && !id.contains('/')).then_some(id)
+}
+
+fn qualified(id: &str) -> Option<&str> {
+    let (owner, model) = id.split_once('/')?;
+    bare(owner)?;
+    bare(model)
+}
+
+fn bare_or_qualified(id: &str) -> Option<&str> {
+    qualified(id).or_else(|| bare(id))
+}
+
+fn replicate(id: &str) -> Option<&str> {
+    let model = qualified(id)?;
+    match model.split_once(':') {
+        None => Some(model),
+        Some((name, hash)) if !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            bare(name)
         }
+        _ => None,
     }
 }
 
-// Rule order matters: the first match wins. More specific prefixes
-// (`accounts/fireworks/models/`) come before short ones (`hf:`) so a future
-// `hf:accounts/...`-style oddity wouldn't be misattributed.
-//
-// Mirrors `DEFAULT_RULES` in `packages/analyze/src/provider-reattribution.ts`
-// byte-for-byte (same names, same providers, same patterns, same order).
-static DEFAULT_RULES_INNER: LazyLock<Vec<ProviderRule>> = LazyLock::new(|| {
-    vec![
-        ProviderRule {
-            name: "synthetic-fireworks".into(),
-            provider: "synthetic".into(),
-            pattern: ProviderPattern::Regex(
-                Regex::new(r"^accounts/fireworks/models/(.+)$").expect("default regex compiles"),
-            ),
-        },
-        ProviderRule {
-            name: "synthetic-explicit".into(),
-            provider: "synthetic".into(),
-            pattern: ProviderPattern::Regex(
-                Regex::new(r"^synthetic/(.+)$").expect("default regex compiles"),
-            ),
-        },
-        ProviderRule {
-            name: "synthetic-huggingface".into(),
-            // `hf:deepseek-ai/deepseek-r1-distill` → strip `hf:` and the org
-            // segment so the residual matches the bare model id used by
-            // models.dev pricing.
-            provider: "synthetic".into(),
-            pattern: ProviderPattern::Regex(
-                Regex::new(r"^hf:(?:[^/]+/)?(.+)$").expect("default regex compiles"),
-            ),
-        },
-    ]
-});
-
-/// Default rule set shipped with the analyzer — same prefixes, providers and
-/// ordering as the TS [`DEFAULT_RULES`] export.
-pub fn default_rules() -> &'static [ProviderRule] {
-    DEFAULT_RULES_INNER.as_slice()
+fn nonempty(id: &str) -> Option<&str> {
+    (!id.is_empty()).then_some(id)
 }
 
-/// Convenience helper: returns a fresh `Vec<ProviderRule>` containing the
-/// defaults followed by `extra`. Mirrors the TS spread idiom
-/// `[...DEFAULT_RULES, customRule]` used by callers extending the rule set.
-#[cfg(test)]
-pub fn extend_default_rules<I>(extra: I) -> Vec<ProviderRule>
-where
-    I: IntoIterator<Item = ProviderRule>,
-{
-    let mut rules: Vec<ProviderRule> = default_rules().to_vec();
-    rules.extend(extra);
-    rules
+/// First matching prefix and valid model shape wins. Only explicit router
+/// names may consume an owner segment. Ordinary owner/model IDs stay intact.
+pub(crate) fn default_rules() -> &'static [ProviderRule] {
+    static RULES: &[ProviderRule] = &[
+        ProviderRule {
+            name: "synthetic-fireworks",
+            provider: "synthetic",
+            prefix: "accounts/fireworks/models/",
+            normalize: nonempty,
+        },
+        ProviderRule {
+            name: "synthetic-explicit",
+            provider: "synthetic",
+            prefix: "synthetic/",
+            normalize: nonempty,
+        },
+        ProviderRule {
+            name: "synthetic-huggingface",
+            provider: "synthetic",
+            prefix: "hf:",
+            normalize: |id| nonempty(strip_provider_prefix(id)),
+        },
+        ProviderRule {
+            name: "openrouter-prefixed",
+            provider: "openrouter",
+            prefix: "openrouter/",
+            normalize: bare_or_qualified,
+        },
+        ProviderRule {
+            name: "together-prefixed",
+            provider: "together",
+            prefix: "together/",
+            normalize: qualified,
+        },
+        ProviderRule {
+            name: "replicate-prefixed",
+            provider: "replicate",
+            prefix: "replicate/",
+            normalize: replicate,
+        },
+        ProviderRule {
+            name: "groq-prefixed",
+            provider: "groq",
+            prefix: "groq/",
+            normalize: bare_or_qualified,
+        },
+    ];
+    RULES
 }
 
 /// Resolve a provider + normalized model id from a raw model string against
 /// the default rule set. Pure / deterministic; safe to call per-turn at
 /// query time.
-pub fn resolve_provider(model: &str) -> ProviderResolution {
+pub(crate) fn resolve_provider(model: &str) -> ProviderResolution {
     resolve_provider_with_rules(model, default_rules())
 }
 
@@ -152,13 +124,16 @@ pub(crate) fn strip_provider_prefix(model: &str) -> &str {
 /// Like [`resolve_provider`] but uses an explicit rule set — used by the
 /// public analyzer surface to thread `AggregateByProviderOptions::rules`
 /// through, and by tests to exercise extension scenarios.
-pub fn resolve_provider_with_rules(model: &str, rules: &[ProviderRule]) -> ProviderResolution {
+pub(crate) fn resolve_provider_with_rules(
+    model: &str,
+    rules: &[ProviderRule],
+) -> ProviderResolution {
     for rule in rules {
-        if let Some(normalized) = apply_rule(model, rule) {
+        if let Some(normalized) = model.strip_prefix(rule.prefix).and_then(rule.normalize) {
             return ProviderResolution {
-                provider: Some(rule.provider.clone()),
-                normalized_model: normalized,
-                matched_rule: Some(rule.name.clone()),
+                provider: Some(rule.provider.to_string()),
+                normalized_model: normalized.to_string(),
+                matched_rule: Some(rule.name.to_string()),
             };
         }
     }
@@ -166,31 +141,6 @@ pub fn resolve_provider_with_rules(model: &str, rules: &[ProviderRule]) -> Provi
         provider: None,
         normalized_model: model.to_string(),
         matched_rule: None,
-    }
-}
-
-fn apply_rule(model: &str, rule: &ProviderRule) -> Option<String> {
-    match &rule.pattern {
-        ProviderPattern::Prefix(prefix) => {
-            if model.starts_with(prefix.as_str()) {
-                Some(model[prefix.len()..].to_string())
-            } else {
-                None
-            }
-        }
-        ProviderPattern::Regex(re) => {
-            let caps = re.captures(model)?;
-            // First capture group is the normalized model; if a rule omits a
-            // capture group treat the remainder after the match as the
-            // normalized id (mirrors the TS `m[1] ?? model.slice(m[0].length)`
-            // guard).
-            Some(if let Some(cap) = caps.get(1) {
-                cap.as_str().to_string()
-            } else {
-                let whole = caps.get(0).expect("regex match has full text");
-                model[whole.end()..].to_string()
-            })
-        }
     }
 }
 
@@ -258,46 +208,53 @@ mod tests {
 
     #[test]
     fn accepts_a_custom_rule_set() {
-        let rules = extend_default_rules([ProviderRule::prefix(
-            "openrouter",
-            "openrouter",
-            "openrouter/",
-        )]);
+        let rules = [
+            ProviderRule {
+                name: "first",
+                provider: "custom",
+                prefix: "openrouter/",
+                normalize: nonempty,
+            },
+            ProviderRule {
+                name: "second",
+                provider: "other",
+                prefix: "openrouter/",
+                normalize: qualified,
+            },
+        ];
         let r = resolve_provider_with_rules("openrouter/anthropic/claude-sonnet-4-6", &rules);
-        assert_eq!(r.provider.as_deref(), Some("openrouter"));
+        assert_eq!(r.provider.as_deref(), Some("custom"));
         assert_eq!(r.normalized_model, "anthropic/claude-sonnet-4-6");
     }
 
     #[test]
-    fn default_rules_table_matches_ts_one_for_one() {
-        // Regression guard for the conformance gate in #267: every default
-        // rule must resolve to the documented provider for a representative
-        // model id, in the documented order.
-        let rules = default_rules();
-        assert_eq!(rules.len(), 3);
-        assert_eq!(rules[0].name, "synthetic-fireworks");
-        assert_eq!(rules[0].provider, "synthetic");
-        assert_eq!(
-            resolve_provider("accounts/fireworks/models/deepseek-r1")
-                .matched_rule
-                .as_deref(),
-            Some("synthetic-fireworks"),
-        );
-        assert_eq!(rules[1].name, "synthetic-explicit");
-        assert_eq!(rules[1].provider, "synthetic");
-        assert_eq!(
-            resolve_provider("synthetic/deepseek-r1-0528")
-                .matched_rule
-                .as_deref(),
-            Some("synthetic-explicit"),
-        );
-        assert_eq!(rules[2].name, "synthetic-huggingface");
-        assert_eq!(rules[2].provider, "synthetic");
-        assert_eq!(
-            resolve_provider("hf:deepseek-ai/deepseek-r1-distill")
-                .matched_rule
-                .as_deref(),
-            Some("synthetic-huggingface"),
-        );
+    fn explicit_routes_strip_only_recognized_prefixes_and_versions() {
+        for (id, provider, model) in [
+            (
+                "openrouter/anthropic/claude-sonnet-4.5",
+                "openrouter",
+                "claude-sonnet-4.5",
+            ),
+            ("openrouter/auto", "openrouter", "auto"),
+            ("together/meta-llama/Llama-3", "together", "Llama-3"),
+            ("replicate/owner/model:0afB", "replicate", "model"),
+            ("replicate/owner/model", "replicate", "model"),
+            ("groq/mixtral", "groq", "mixtral"),
+            ("groq/qwen/qwen3.6-27b", "groq", "qwen3.6-27b"),
+        ] {
+            let r = resolve_provider(id);
+            assert_eq!(r.provider.as_deref(), Some(provider));
+            assert_eq!(r.normalized_model, model);
+            assert_eq!(r.matched_rule, Some(format!("{provider}-prefixed")));
+            assert_eq!(resolve_provider(model).provider, None);
+        }
+        for id in [
+            "openrouter/",
+            "openrouter//model",
+            "replicate/org/model:preview",
+            "groq/x/y/z",
+        ] {
+            assert_eq!(resolve_provider(id).provider, None);
+        }
     }
 }

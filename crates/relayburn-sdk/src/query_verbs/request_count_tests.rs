@@ -159,9 +159,66 @@ fn relationship_matches_count_requests() {
         subagent_type: None,
         description: None,
     };
-    let matches = match_summary_relationships_to_turns(&[root], &turns(), &load_builtin_pricing());
+    let matches = match_summary_relationships_to_turns(
+        std::slice::from_ref(&root),
+        &turns(),
+        &load_builtin_pricing(),
+    );
     assert_eq!(matches.len(), 1);
     assert_eq!(matches[0].turn_count, 5);
+
+    let child = SessionRelationshipRecord {
+        session_id: CLAUDE.into(),
+        agent_id: Some(CLAUDE.into()),
+        related_session_id: Some(CODEX.into()),
+        relationship_type: RelationshipType::Subagent,
+        subagent_type: Some("reviewer".into()),
+        ..root.clone()
+    };
+    let (_dir, mut handle) = handle();
+    handle
+        .raw_mut()
+        .append_relationships(&[root, child])
+        .unwrap();
+    for subagent in [false, true] {
+        let SummaryReport::Relationship(report) = handle
+            .summary_report(SummaryReportOptions {
+                mode: SummaryReportMode::ByRelationship { subagent },
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected relationship breakdown")
+        };
+        if subagent {
+            assert_eq!(report.relationships.len(), 1);
+            assert_eq!(report.subagent_types[0].subagent_type, "reviewer");
+            assert_eq!(report.subagent_types[0].turns, 1);
+        } else {
+            assert_eq!(report.relationships.len(), 2);
+            assert_eq!(
+                report
+                    .relationships
+                    .iter()
+                    .map(|r| r.turn_count)
+                    .sum::<u64>(),
+                6
+            );
+        }
+    }
+    let SummaryReport::SubagentTree(report) = handle
+        .summary_report(SummaryReportOptions {
+            session: Some(CODEX.into()),
+            mode: SummaryReportMode::SubagentTree { session_id: None },
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected subagent tree")
+    };
+    let root = report.root.unwrap();
+    assert_eq!(root.self_tokens, 2105);
+    assert_eq!(root.cumulative_tokens, 3159);
 }
 
 #[test]
@@ -220,4 +277,173 @@ fn a_zero_request_task_adds_no_request() {
             .turn_count,
         0
     );
+}
+
+#[test]
+fn codex_denominators_change_counts_and_unit_price_but_not_spend() {
+    let (_dir, handle) = handle();
+    let grouped_opts = |per| SummaryReportOptions {
+        per,
+        session: Some(CODEX.into()),
+        include_quality: true,
+        ..Default::default()
+    };
+    let requests = grouped(&handle, grouped_opts(CountUnit::Request));
+    let tasks = grouped(&handle, grouped_opts(CountUnit::Turn));
+    assert_eq!(requests.turn_count, 5);
+    assert_eq!(tasks.turn_count, 2);
+    assert_eq!(tasks.rows[0].turns, 2);
+    assert_eq!(tasks.requests, 5);
+    assert_eq!(tasks.turn_records, 2);
+    assert_eq!(tasks.total_cost, requests.total_cost);
+    assert_eq!(tasks.cost_per_request, Some(tasks.total_cost.total / 5.0));
+    assert_eq!(tasks.cost_per_request, requests.cost_per_request);
+    assert_eq!(tasks.quality, requests.quality);
+
+    let opts = |per| CompareOptions {
+        per,
+        session: Some(CODEX.into()),
+        models: vec!["gpt-5.4".into(), "claude-sonnet-4-6".into()],
+        min_sample: Some(1),
+        ..Default::default()
+    };
+    let per_turn = handle.compare(opts(CountUnit::Turn)).unwrap();
+    let per_request = handle.compare(opts(CountUnit::Request)).unwrap();
+    let first = |result: &CompareResult| {
+        result
+            .cells
+            .iter()
+            .find(|c| c.model == "gpt-5.4" && c.turns > 0)
+            .unwrap()
+            .cost_per_turn
+            .unwrap()
+    };
+    assert_eq!(per_turn.analyzed_turns, 2);
+    assert_eq!(per_request.analyzed_turns, 5);
+    // The comparison API rounds unit rates to six decimal places.
+    assert_eq!(
+        first(&per_turn),
+        format!("{:.6}", tasks.total_cost.total / 2.0)
+            .parse::<f64>()
+            .unwrap()
+    );
+    assert_eq!(
+        first(&per_request),
+        format!("{:.6}", tasks.total_cost.total / 5.0)
+            .parse::<f64>()
+            .unwrap()
+    );
+}
+
+#[test]
+fn project_rollup_uses_canonical_identity_then_path_and_counts_reasoning_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut data = turns();
+    data[0].project_key = Some("github.com/org/repo".into());
+    data[1].project_key = data[0].project_key.clone();
+    data[1].project = Some("/another/checkout".into());
+    for t in &mut data {
+        t.usage.reasoning = 25;
+    }
+    handle.raw_mut().append_turns(&data).unwrap();
+    let report = grouped(
+        &handle,
+        SummaryReportOptions {
+            mode: SummaryReportMode::ByProject,
+            ..Default::default()
+        },
+    );
+    let project = |key: &str| {
+        report
+            .rows
+            .iter()
+            .find(|r| r.label == key)
+            .unwrap()
+            .total_tokens
+    };
+    assert_eq!(report.rows.len(), 2);
+    assert_eq!(project("github.com/org/repo"), 2105);
+    assert_eq!(project("/tmp/proj"), 1079);
+    let summary = handle
+        .summary(SummaryOptions {
+            group_by_tag: Some("team".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(summary.total_tokens, 3184);
+    assert_eq!(summary.by_tag.unwrap()[0].tokens, 3184);
+    assert_eq!(
+        handle
+            .session_cost(SessionCostOptions {
+                session: Some(CODEX.into()),
+                ..Default::default()
+            })
+            .unwrap()
+            .total_tokens,
+        2105
+    );
+    let listed = handle
+        .sessions_list(SessionsListOptions::default())
+        .unwrap();
+    assert_eq!(
+        listed
+            .sessions
+            .iter()
+            .find(|s| s.session_id == CODEX)
+            .unwrap()
+            .total_tokens,
+        2105
+    );
+    let series = handle
+        .summary_timeseries(
+            SummaryReportOptions {
+                since: Some("2026-04-23T00:00:00Z".into()),
+                until: Some("2026-04-23T00:00:30Z".into()),
+                mode: SummaryReportMode::ByHarness,
+                ..Default::default()
+            },
+            60,
+        )
+        .unwrap();
+    let bucket = &series.buckets[0];
+    assert_eq!(bucket.group_by, SummaryGroupBy::Harness);
+    assert_eq!(bucket.total_tokens, 3184);
+    assert_eq!(bucket.rows.len(), 2);
+    assert_eq!(
+        bucket
+            .rows
+            .iter()
+            .find(|r| r.label == "codex")
+            .unwrap()
+            .total_tokens,
+        2105
+    );
+    for patterns in [None, Some(vec!["context-output-ratio".into()])] {
+        let HotspotsResult::Project { rows } = handle
+            .hotspots(HotspotsOptions {
+                group_by: Some(HotspotsGroupBy::Project),
+                patterns: patterns.clone(),
+                context_output_min_tokens: Some(0),
+                context_output_ratio_threshold: Some(1.0),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected project groups")
+        };
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].project, "github.com/org/repo");
+        assert_eq!(rows[0].total_tokens, 2105);
+        assert_eq!(rows[1].project, "/tmp/proj");
+        match &rows[0].report {
+            HotspotsResult::Findings { findings, .. } => {
+                assert!(patterns.is_some());
+                assert_eq!(findings.len(), 1);
+                assert_eq!(findings[0].session_id, CODEX);
+            }
+            HotspotsResult::Attribution(_) => assert!(patterns.is_none()),
+            _ => panic!("unexpected project report"),
+        }
+    }
 }

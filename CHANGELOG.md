@@ -16,6 +16,8 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Added
 
+- Cursor and Grok CLI sessions are read through relayhistory, including history already present on upgrade. Burn leaves turns with missing usage or only a context snapshot unpriced.
+- Group summaries and buckets by project or harness, group hotspots and findings by project, and use `--per turn` in summaries and comparisons to count Codex tasks. Session lists include token totals.
 - `relayburn-sdk` `price_usage` / `@relayburn/sdk` `priceUsage()` price token counts a caller already has (no session read, no ledger) with burn's tariffs and return `burn.usage-prices.v1`: per-request `costUsdMicros` (null when the cost is unknown, never zero), an unrounded per-bucket breakdown, and provenance (SDK version, SHA-256 of the bundled pricing data and of any applied override). Requests must name their `source` and reject unknown fields.
 - GitHub Copilot CLI sessions (`~/.copilot/session-state/`, or `$COPILOT_HOME`) are ingested and billed, retroactively and with no setup.
 - Claude Code subagent spend is billed: every turn of a subagent transcript, nested subagents included, is a turn of the session that spawned it. Ledger totals for sessions that delegated work go up by exactly that spend.
@@ -26,6 +28,11 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Fixed
 
+- Node summary reports honor `mode.byProvider` and `mode.sessionId` with the documented camelCase spelling.
+- Summary and session totals count reasoning once when it is part of output. Grouped summaries expose both requests and turn records.
+- Explicit OpenRouter, Together, Replicate and Groq routes keep their provider attribution and can fall back to the underlying model rate.
+- Search snippets escape literal markup to distinguish it from matches. Human output restores the original text.
+- Tool-output analysis indexes fallback models per session and selects the 95th percentile in place. The Rust MCP server reads requests synchronously and parses each frame once.
 - Codex turn usage comes from each response's raw token snapshot.
 - Codex tasks that end in `turn_aborted`, that the next task interrupts, or that are still open when the session stops are billed; they were missing from every total. An aborted task's turn has stop reason `aborted` (a new `StopReason::Aborted`, counted as `aborted` in `burn summary` and `burn analyze` stop reasons). A trailing open task that reported spend is billed once its rollout has gone two minutes unwritten, as turn `<turn id>@<line>`; work the session adds to it later lands as a further turn, never re-billed.
 - Codex turns count model requests, so per-turn cost no longer spreads a long agent loop's spend over one turn: a turn is still one task and records `requestCount`, the API calls it made (each `token_count` that moved the running total), and each request is an inference row with that call's spend and tool calls. `summary`, `sessions`, provider rows, unpriced-turn counts and `compare` count requests; `compare`'s `--min-sample` gate still counts turn records. The ledger moves to schema 9, and the next `burn ingest` re-accounts Codex turns it already holds in place: same turns, same totals.

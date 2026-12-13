@@ -36,7 +36,7 @@ export interface IngestReport {
 }
 export declare function ingest(opts?: IngestOptions): Promise<IngestReport>
 
-export type PendingStampHarness = 'claude' | 'codex' | 'opencode';
+export type PendingStampHarness = 'claude' | 'codex' | 'opencode' | 'cursor' | 'grok';
 export interface WritePendingStampOptions {
   harness: PendingStampHarness;
   cwd: string;
@@ -184,15 +184,18 @@ export interface ReportWindow {
   bucket: { seconds: number | bigint } | null;
 }
 
-export type SummaryGroupBy = 'model' | 'provider' | 'tag';
+export type SummaryGroupBy = 'model' | 'provider' | 'tag' | 'project' | 'harness';
 export type SummaryReportMode =
   | { kind: 'grouped'; byProvider?: boolean }
+  | { kind: 'byProject' }
+  | { kind: 'byHarness' }
   | { kind: 'byTool' }
   | { kind: 'bySubagentType' }
   | { kind: 'byRelationship'; subagent?: boolean }
   | { kind: 'subagentTree'; sessionId?: string };
 
 export interface SummaryReportOptions {
+  per?: 'request' | 'turn';
   session?: string;
   project?: string;
   since?: string;
@@ -228,6 +231,7 @@ export interface SummaryUsage {
 }
 
 export interface SummaryAggregateRow {
+  totalTokens: number | bigint;
   label: string;
   turns: number | bigint;
   usage: SummaryUsage;
@@ -247,6 +251,9 @@ export interface StopReasonCounts {
 }
 
 export interface SummaryGroupedReport {
+  requests: number | bigint;
+  turnRecords: number | bigint;
+  costPerRequest: number | null;
   groupBy: SummaryGroupBy;
   tagKey?: string;
   tagValues?: Array<string | null>;
@@ -330,6 +337,8 @@ export type UsagePriceSource =
   | 'codex'
   | 'opencode'
   | 'copilot-cli'
+  | 'cursor'
+  | 'grok'
   | 'anthropic-api'
   | 'openai-api'
   | 'gemini-api';
@@ -400,7 +409,7 @@ export interface UsagePrices {
 /** Price already-counted usage with burn's tariffs. No session read, no ledger. */
 export declare function priceUsage(opts: PriceUsageOptions): Promise<UsagePrices>
 
-export type MeasureSessionHarness = 'claude-code' | 'claude' | 'codex' | 'opencode';
+export type MeasureSessionHarness = 'claude-code' | 'claude' | 'codex' | 'opencode' | 'cursor' | 'grok';
 export interface MeasureSessionOptions {
   /**
    * Exact session source. Claude Code and Codex use transcript files.
@@ -432,7 +441,7 @@ export interface SessionModelMetrics {
 export interface SessionMetrics {
   schema: 'burn.session-metrics.v1';
   sessionId: string | null;
-  harness: 'claude-code' | 'codex' | 'opencode';
+  harness: 'claude-code' | 'codex' | 'opencode' | 'cursor' | 'grok';
   turnCount: number | bigint;
   usage: SessionTokenMetrics;
   /** Null means at least one turn had no known price. */
@@ -491,7 +500,7 @@ export type AnalysisSection<T> =
   | { status: 'available'; data: T }
   | { status: 'unavailable'; reason: string };
 export interface SessionIdentity {
-  harness: 'claude-code' | 'codex' | 'opencode';
+  harness: 'claude-code' | 'codex' | 'opencode' | 'cursor' | 'grok';
   sessionId: string;
   /** The artifact analyzed: the caller's path, else where relayhistory found it. */
   transcriptPath: string | null;
@@ -809,7 +818,7 @@ export declare function contextDelta(opts?: ContextDeltaOptions): Promise<Contex
 
 export type OverheadFileKind = 'claude-md' | 'agents-md';
 export type OverheadFileScope = 'user' | 'ancestor' | 'project';
-export type OverheadHarness = 'claude-code' | 'codex' | 'opencode';
+export type OverheadHarness = 'claude-code' | 'codex' | 'opencode' | 'cursor' | 'grok';
 
 export interface OverheadOptions {
   project?: string;
@@ -914,6 +923,7 @@ export type HotspotsGroupBy =
   | 'bash-verb'
   | 'file'
   | 'subagent'
+  | 'project'
   | 'findings';
 
 export interface HotspotsOptions {
@@ -1037,7 +1047,18 @@ export interface HotspotsFindingsResult {
   summary: unknown;
 }
 
+export interface HotspotsProjectResult {
+  kind: 'project';
+  rows: Array<{
+    project: string;
+    totalTokens: number | bigint;
+    totalCost: number | null;
+    report: HotspotsAttributionResult | HotspotsFindingsResult;
+  }>;
+}
+
 export type HotspotsResult =
+  | HotspotsProjectResult
   | HotspotsAttributionResult
   | HotspotsBashResult
   | HotspotsBashVerbResult
@@ -1085,6 +1106,7 @@ export interface CompareCellResult {
 }
 
 export interface CompareOptions {
+  per?: 'request' | 'turn';
   models: string[];
   session?: string;
   project?: string;
@@ -1156,7 +1178,7 @@ export interface SearchHit {
   source: string;
   /** FTS5 BM25 rank (lower = better match). */
   rank: number;
-  /** `<b>…</b>`-highlighted snippet around the matching tokens. */
+  /** `<b>…</b>` marks matches. Source `&`, `<`, `>` use `&amp;`, `&lt;`, `&gt;`. */
   snippet: string;
 }
 
@@ -1209,5 +1231,6 @@ export declare const HotspotsGroupBy: {
   readonly BashVerb: 'bash-verb';
   readonly File: 'file';
   readonly Subagent: 'subagent';
+  readonly Project: 'project';
   readonly Findings: 'findings';
 };

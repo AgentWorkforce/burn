@@ -118,8 +118,8 @@ pub(crate) use subagent_types::aggregate_subagent_type_stats;
 pub use subagent_types::SubagentTypeStats;
 pub(crate) use tool_call_patterns::detect_tool_call_patterns;
 pub use tool_call_patterns::{tool_call_pattern_to_finding, DetectToolCallPatternsOptions};
-pub(crate) use tool_output_bloat::detect_tool_output_bloat;
-pub use tool_output_bloat::{
+pub(crate) use tool_output_bloat::{detect_tool_output_bloat, DetectToolOutputBloatOptions};
+pub(crate) use tool_output_bloat::{
     load_claude_settings, project_claude_settings_path, tool_output_bloat_to_finding,
-    DetectToolOutputBloatOptions, LoadedClaudeSettings,
+    LoadedClaudeSettings,
 };

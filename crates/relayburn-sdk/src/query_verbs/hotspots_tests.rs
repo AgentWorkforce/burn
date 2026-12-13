@@ -4,6 +4,69 @@ use serde_json::json;
 
 use super::*;
 
+#[test]
+fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut turns = Vec::new();
+    for (checkout, project, source, limit) in [
+        ("a", "a", "claude-code", "100000"),
+        ("b", "b", "claude-code", "20000"),
+        ("c", "c", "codex", "100000"),
+        ("d1", "d", "claude-code", "100000"),
+        ("d2", "d", "claude-code", "20000"),
+    ] {
+        let path = dir.path().join(checkout);
+        std::fs::create_dir_all(path.join(".claude")).unwrap();
+        std::fs::write(
+            path.join(".claude/settings.json"),
+            json!({"env":{"BASH_MAX_OUTPUT_LENGTH":limit}}).to_string(),
+        )
+        .unwrap();
+        turns.push(
+            serde_json::from_value(json!({
+                "v": 1, "source": source, "sessionId": checkout, "messageId": checkout,
+                "turnIndex": 0, "ts": "2026-04-23T00:00:00.000Z",
+                "model": "claude-sonnet-4-6", "project": path, "projectKey": project,
+                "usage": {"input": turns.len() + 1, "output": 1, "reasoning": 0, "cacheRead": 0,
+                          "cacheCreate5m": 0, "cacheCreate1h": 0},
+                "toolCalls": [],
+            }))
+            .unwrap(),
+        );
+    }
+    handle.raw_mut().append_turns(&turns).unwrap();
+    let HotspotsResult::Project { rows } = handle
+        .hotspots(HotspotsOptions {
+            group_by: Some(HotspotsGroupBy::Project),
+            patterns: Some(vec!["tool-output-bloat".into()]),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected project groups");
+    };
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        let HotspotsResult::Findings { findings, .. } = row.report else {
+            panic!("expected project findings");
+        };
+        if row.project == "a" {
+            assert_eq!(findings.len(), 1);
+            assert_eq!(
+                Path::new(&findings[0].session_id),
+                dir.path().join("a/.claude/settings.json")
+            );
+        } else {
+            assert!(
+                findings.is_empty(),
+                "unexpected finding for {}",
+                row.project
+            );
+        }
+    }
+}
+
 fn breakdown() -> HotspotsExcludedBreakdown {
     HotspotsExcludedBreakdown {
         sources: BTreeMap::from([(

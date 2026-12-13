@@ -738,3 +738,14 @@ fn a_subagent_notification_falls_back_to_its_parent_call() {
 }
 
 mod requests;
+
+#[test]
+fn a_child_uses_its_inherited_project_key_even_with_a_local_cwd() {
+    let [start, stop] = task(10, "t");
+    let mut ev = evidence(vec![start, snapshot(11, 20, 0, 5), stop], vec![]);
+    ev.session.project_key = Some("github.com/team/parent".into());
+    ev.session.project_key_method = Some("inherited".into());
+    let result = crate::source::records_from_evidence(&ev, &Billing::settled());
+    assert_eq!(result.turns[0].project_key, ev.session.project_key);
+    assert_eq!(result.turns[0].project, ev.session.cwd);
+}

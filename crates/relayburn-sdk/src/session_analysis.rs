@@ -116,12 +116,8 @@ pub fn analyze_evidence(
     evidence: &SessionEvidence,
     settings: &AnalysisSettings,
 ) -> Result<SessionAnalysis> {
-    let harness = harness_of(evidence.session.source).ok_or_else(|| {
-        anyhow!(
-            "burn analyzes claude, codex and opencode sessions, not {}",
-            evidence.session.source
-        )
-    })?;
+    let harness = harness_of(evidence.session.source)
+        .ok_or_else(|| anyhow!("unsupported session source {}", evidence.session.source))?;
     let children = &settings.delegated_children;
     let records = records_with_children(evidence, children, &Billing::now());
     let pricing = load_pricing(settings.pricing_path.as_deref());
@@ -145,6 +141,8 @@ fn harness_of(source: ai_hist::Source) -> Option<Harness> {
         ai_hist::Source::Claude => Some(Harness::ClaudeCode),
         ai_hist::Source::Codex => Some(Harness::Codex),
         ai_hist::Source::OpenCode => Some(Harness::Opencode),
+        ai_hist::Source::Cursor => Some(Harness::Cursor),
+        ai_hist::Source::Grok => Some(Harness::Grok),
         _ => None,
     }
 }

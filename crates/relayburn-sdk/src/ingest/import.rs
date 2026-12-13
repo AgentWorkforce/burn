@@ -165,9 +165,19 @@ fn import_one(
         &records,
         &billing.billed,
     )?;
-    // Only Codex rows await request accounting; the check is scoped to them.
-    if ledger.awaits_request_accounting(&session.session_id)? {
+    // Grok's unified log can arrive after a turn. Relayhistory then
+    // replaces the turn's usage with the measured per-request breakdown.
+    // Refresh held rows before adding the new ones to avoid billing both.
+    if (source == Source::Grok && !billing.billed.is_empty())
+        || (source == Source::Codex && ledger.awaits_request_accounting(&session.session_id)?)
+    {
         ledger.rewrite_turns(&records.turns, &records.inferences())?;
+    }
+    if !billing.billed.is_empty() {
+        ledger.refresh_projects(
+            &records.turns,
+            crate::source::canonical_project(&evidence.session),
+        )?;
     }
     let mut report = IngestReport {
         scanned_sessions: 1,
@@ -249,6 +259,8 @@ fn resolve_stamps(
         Source::Claude => PendingStampHarness::Claude,
         Source::Codex => PendingStampHarness::Codex,
         Source::OpenCode => PendingStampHarness::Opencode,
+        Source::Cursor => PendingStampHarness::Cursor,
+        Source::Grok => PendingStampHarness::Grok,
         // No launcher stamps a session it cannot name before spawn.
         _ => return 0,
     };

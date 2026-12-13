@@ -7,6 +7,9 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompareOptions {
+    /// Count individual model requests (default) or whole Codex tasks.
+    #[serde(default)]
+    pub per: CountUnit,
     pub models: Vec<String>,
     pub session: Option<String>,
     pub project: Option<String>,
@@ -116,6 +119,7 @@ impl LedgerHandle {
         // `opts.models`, which also pre-seeds requested models that
         // produced zero turns as all-empty columns.
         let mut turns = self.inner.query_turns(&q)?;
+        opts.per.apply(turns.iter_mut().map(|t| &mut t.turn));
         if let Some(filter) = normalize_provider_filter(opts.provider) {
             turns.retain(|t| {
                 let provider = crate::analyze::provider_for(&t.turn).provider;
@@ -180,6 +184,7 @@ impl LedgerHandle {
         }
 
         let mut turns = self.inner.query_turns(&q)?;
+        opts.per.apply(turns.iter_mut().map(|t| &mut t.turn));
         if let Some(filter) = normalize_provider_filter(opts.provider) {
             turns.retain(|t| {
                 let provider = crate::analyze::provider_for(&t.turn).provider;

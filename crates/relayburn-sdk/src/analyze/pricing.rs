@@ -97,6 +97,24 @@ impl PricingTable {
             .or_else(|| self.get(model))
     }
 
+    /// Prefer the named provider across all spellings before considering
+    /// another provider's price for a more specific spelling.
+    pub(crate) fn routed_rate(
+        &self,
+        original: &str,
+        candidates: [Option<&str>; 3],
+        provider: Option<&str>,
+    ) -> Option<&ModelCost> {
+        let mut ids = candidates
+            .into_iter()
+            .flatten()
+            .filter(|id| *id != original);
+        provider
+            .and_then(|name| self.billed.get(name))
+            .and_then(|table| ids.clone().find_map(|id| table.get(id)))
+            .or_else(|| ids.find_map(|id| self.get(id)))
+    }
+
     pub fn contains_key(&self, model: &str) -> bool {
         self.models.contains_key(model)
     }
@@ -127,9 +145,14 @@ impl PricingTable {
 
 const GITHUB_COPILOT: &str = "github-copilot";
 
-/// Providers whose own tariff bills a session whenever burn reads that
-/// session from their harness; see [`billing_provider`].
-const BILLING_PROVIDERS: &[&str] = &[GITHUB_COPILOT];
+/// Providers selected by a billing harness or an explicit router prefix.
+const BILLING_PROVIDERS: &[&str] = &[
+    GITHUB_COPILOT,
+    "openrouter",
+    "togetherai",
+    "groq",
+    "replicate",
+];
 
 /// The provider that bills every model call of a `source` session, when the
 /// harness fixes it. Copilot CLI routes every call through GitHub Copilot.
@@ -1323,5 +1346,17 @@ mod tests {
         assert_eq!(cost.cache_read, 0.7);
         assert_eq!(cost.cache_write, 8.0);
         assert_eq!(cost.cache_write_1h, 13.0);
+    }
+
+    #[test]
+    fn qualified_groq_id_uses_the_bundled_groq_tariff() {
+        let pricing = load_builtin_pricing();
+        let expected = builtin_listing("groq", "qwen/qwen3.6-27b");
+        let actual = crate::analyze::cost::lookup_model_rate(
+            "groq/qwen/qwen3.6-27b",
+            Some(SourceKind::Opencode),
+            &pricing,
+        );
+        assert_eq!(actual, Some(&expected));
     }
 }
