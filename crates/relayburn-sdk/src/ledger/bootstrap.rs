@@ -196,24 +196,26 @@ impl Snapshot {
     }
 
     fn restore_stamps(&mut self, tx: &Transaction<'_>) -> Result<()> {
-        let existing = crate::ledger::reader::list_stamps(tx)?;
+        let mut existing = crate::ledger::reader::list_stamps(tx)?;
+        // Earlier replays could store adjacent copies. Count a run once,
+        // just as for incoming stamps, without deleting any saved rows.
+        existing.dedup();
         if !self.turns.is_empty() {
             self.relationships
                 .extend(existing.iter().filter_map(writer::synthesize_relationship));
         }
-        // Stamps fold in (ts, written_at) order. Consume each saved occurrence
-        // at most once, in order, allowing live annotations between imports.
-        // A repeated A after B is an override, even if A and B share a ts.
-        let mut known: HashMap<_, _> = existing
-            .chunk_by(|a, b| a.ts == b.ts)
-            .map(|group| (group[0].ts.as_str(), group.iter()))
-            .collect();
+        // Count each exact (timestamp, selector, enrichment) occurrence.
+        // A new annotation in another session must not consume a saved
+        // override. Insert unmatched occurrences in file order so A→B→A
+        // keeps its last A even when all three timestamps are identical.
+        let mut known = HashMap::<&Stamp, usize>::new();
+        for stamp in &existing {
+            *known.entry(stamp).or_default() += 1;
+        }
         self.stamps.dedup();
         for stamp in &self.stamps {
-            if known
-                .get_mut(stamp.ts.as_str())
-                .is_some_and(|saved| saved.any(|s| s == stamp))
-            {
+            if let Some(count) = known.get_mut(stamp).filter(|count| **count != 0) {
+                *count -= 1;
                 continue;
             }
             writer::insert_stamp(tx, stamp)?;

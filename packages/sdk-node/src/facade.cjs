@@ -102,14 +102,29 @@ module.exports = function createFacade(binding) {
 
   async function compare(opts) {
     // N-API's u32 conversion would silently truncate fractions and wrap overflow.
-    const { minSample, ...options } = opts;
+    const { minSample } = opts;
     if (
       minSample !== undefined &&
       (!Number.isSafeInteger(minSample) || minSample < 0 || minSample > 0xffff_ffff)
     ) {
       throw new RangeError('compare minSample must be a 32-bit unsigned integer');
     }
-    return coerceBigInts(await binding.compare({ ...options, minSample }));
+    // Read declared properties directly, including class getters and
+    // non-enumerable fields. Pass the validated sample size unchanged.
+    const result = await binding.compare({
+      per: opts.per,
+      models: opts.models,
+      session: opts.session,
+      project: opts.project,
+      since: opts.since,
+      workflow: opts.workflow,
+      agent: opts.agent,
+      provider: opts.provider,
+      minSample,
+      minFidelity: opts.minFidelity,
+      ledgerHome: opts.ledgerHome,
+    });
+    return coerceBigInts(result);
   }
 
   const facade = {

@@ -46,7 +46,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          # Separate key namespace from ci.yml and from mutation-diff: the
+          # Separate key namespace from ci.yml and from mutation-shard: the
           # instrumented llvm-cov target artifacts must not be restored
           # into the plain CI build, and two jobs saving one key race so
           # only one save lands.
@@ -99,15 +99,19 @@ jobs:
             lcov.info
           if-no-files-found: ignore
 
-  mutation-diff:
+  mutation-shard:
     # Mutation testing over the whole workspace takes hours, so PRs are gated
     # on "no surviving mutants in the lines this PR touches" instead. The
     # full-suite number stays a target, not a per-PR gate.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    # A 202-mutation SDK diff completed 191 cases in an hour. Allow the
-    # remaining cases and the quality gate to finish on the same runner.
-    timeout-minutes: 90
+    # Split the deterministic list before running tests. Keep collecting
+    # outcomes from the other shards even when one finds a survivor.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2]
+    timeout-minutes: 60
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -134,7 +138,7 @@ jobs:
       - name: Install cargo-mutants
         uses: taiki-e/install-action@v2
         with:
-          tool: cargo-mutants
+          tool: cargo-mutants@27.1.0
 
       - name: Install rust-oleum
         # The cache keeps ~/.cargo/bin but not cargo's install metadata
@@ -147,9 +151,11 @@ jobs:
           fi
 
       - name: Compute PR diff
+        # A moving branch could give concurrent shards different inputs.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags origin "${{ github.base_ref }}"
-          git diff "origin/${{ github.base_ref }}"... > pr.diff
+          git diff "$BASE_SHA"...HEAD > pr.diff
           wc -l pr.diff
 
       - name: Run mutation testing on the diff
@@ -162,7 +168,7 @@ jobs:
         # docs-only diff exits 0.
         run: |
           set +e
-          cargo mutants --no-shuffle --in-diff pr.diff
+          cargo mutants --no-shuffle --in-diff pr.diff --shard ${{ matrix.shard }}/3 --sharding round-robin
           ec=$?
           if [ "$ec" -ne 0 ] && [ "$ec" -ne 2 ] && [ "$ec" -ne 3 ]; then
             exit "$ec"
@@ -182,6 +188,18 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mutants-out
+          name: mutants-out-${{ matrix.shard }}
           path: mutants.out
           if-no-files-found: ignore
+
+  # Retain the original required check and fail it if any shard is missing,
+  # cancelled, timed out, or failed its rust-oleum gate.
+  mutation-diff:
+    if: always() && github.event_name == 'pull_request'
+    needs: mutation-shard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Verify all mutation shards passed
+        env:
+          RESULT: ${{ needs.mutation-shard.result }}
+        run: test "$RESULT" = success

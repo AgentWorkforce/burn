@@ -261,7 +261,13 @@ fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
     // same checkout, whereas a linked worktree has its own settings.
     std::fs::create_dir(dir.path().join("a/.git")).unwrap();
     let nested = dir.path().join("a/packages/nested");
-    std::fs::create_dir_all(&nested).unwrap();
+    // A directory-local override must not mask a checkout-wide finding.
+    std::fs::create_dir_all(nested.join(".claude")).unwrap();
+    std::fs::write(
+        nested.join(".claude/settings.json"),
+        r#"{"env":{"BASH_MAX_OUTPUT_LENGTH":"20000"}}"#,
+    )
+    .unwrap();
     let mut subdir = turns[0].clone();
     subdir.project = Some(nested.to_string_lossy().into_owned());
     subdir.session_id = "a-subdir".into();

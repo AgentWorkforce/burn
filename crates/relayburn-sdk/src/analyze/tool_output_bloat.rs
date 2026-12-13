@@ -97,10 +97,10 @@ pub struct LoadedClaudeSettings {
     pub settings: ClaudeSettings,
 }
 
-/// Resolve the project-level settings file relative to `cwd`. Project
-/// settings override user settings (matching Claude's actual precedence).
-pub fn project_claude_settings_path<P: AsRef<Path>>(cwd: P) -> PathBuf {
-    cwd.as_ref().join(".claude").join("settings.json")
+/// Project hotspots supply the checkout root for a shared settings file.
+/// Individual session analysis supplies the recorded working directory.
+pub fn project_claude_settings_path<P: AsRef<Path>>(project_dir: P) -> PathBuf {
+    project_dir.as_ref().join(".claude").join("settings.json")
 }
 
 /// Read and parse a `.claude/settings.json` from disk. Returns `None` when

@@ -269,6 +269,11 @@ Use `burn hotspots` when you want to know what made a session or time window
 expensive. The default view attributes spend to files, bash commands, and
 subagents.
 
+With `--project` or `--group-by project`, the static Claude output-limit
+check uses the checkout root's `.claude/settings.json`. This gives sessions
+run in different subdirectories one shared project setting. If the matching
+Claude turns span multiple checkouts, Burn skips that static check.
+
 | Option | What it does |
 |---|---|
 | `--since <range>` | Limit to a relative range or ISO timestamp. |

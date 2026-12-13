@@ -130,14 +130,19 @@ test('compare uses the validated minSample even when supplied by a getter', asyn
   t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
   for (const api of [sdk, require('@relayburn/sdk')]) {
     let reads = 0;
-    const result = await api.compare({
-      ledgerHome,
-      models: ['first', 'second'],
-      minFidelity: 'partial',
+    class Options {
+      get models() {
+        return ['first', 'second'];
+      }
       get minSample() {
         return ++reads === 1 ? 5 : 2 ** 32;
-      },
+      }
+    }
+    const options = Object.defineProperties(new Options(), {
+      ledgerHome: { value: ledgerHome },
+      minFidelity: { value: 'partial' },
     });
+    const result = await api.compare(options);
     assert.equal(reads, 1);
     assert.equal(result.minSample, 5);
     assert.equal(result.fidelity.minimum, 'partial');

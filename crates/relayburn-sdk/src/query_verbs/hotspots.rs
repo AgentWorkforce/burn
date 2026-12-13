@@ -412,12 +412,12 @@ fn project_settings(turns: &[TurnRecord]) -> Vec<LoadedClaudeSettings> {
     claude_settings(&crate::util::home_dir(), &root)
 }
 
-/// The Claude settings a session run from `cwd` reads: the user's
-/// (`<home>/.claude/settings.json`), then the project's, which wins.
-pub(super) fn claude_settings(home: &Path, cwd: &Path) -> Vec<LoadedClaudeSettings> {
+/// Load user settings first, followed by the project override. A project
+/// report uses the checkout root, an unscoped report the invoking directory.
+pub(super) fn claude_settings(home: &Path, project_dir: &Path) -> Vec<LoadedClaudeSettings> {
     [
         load_claude_settings(home.join(".claude").join("settings.json")),
-        load_claude_settings(project_claude_settings_path(cwd)),
+        load_claude_settings(project_claude_settings_path(project_dir)),
     ]
     .into_iter()
     .flatten()

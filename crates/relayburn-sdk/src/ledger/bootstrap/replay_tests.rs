@@ -280,6 +280,48 @@ fn replay_keeps_the_last_same_time_override_and_appends_only_new_occurrences() {
 }
 
 #[test]
+fn old_duplicate_rows_do_not_consume_a_later_override() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let mut ledger = open(home).unwrap();
+    let a: Stamp = serde_json::from_str(STAMP).unwrap();
+    ledger.append_stamp(&a).unwrap();
+    ledger.append_stamp(&a).unwrap();
+    drop(ledger);
+
+    let turn = turn_envelope_line("a", "one", 1);
+    let b = STAMP.replace("child", "other");
+    for _ in 0..2 {
+        newer_snapshot(home, format!("{turn}\n{STAMP}\n{b}\n{STAMP}"));
+        let ledger = open(home).unwrap();
+        assert_eq!(ledger.count_table("stamps").unwrap(), 4);
+        let turns = ledger.query_turns(&Query::default()).unwrap();
+        assert_eq!(turns[0].enrichment["agentId"], "child");
+    }
+}
+
+#[test]
+fn new_stamp_in_another_session_preserves_a_live_override() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let turn = turn_envelope_line("b", "one", 1);
+    let a = STAMP.replace("child", "A");
+    let b = STAMP.replace("child", "B").replace("\"a\"", "\"b\"");
+    let c: Stamp = serde_json::from_str(&b.replace("\"B\"", "\"C\"")).unwrap();
+    fs::write(home.join("ledger.jsonl"), format!("{turn}\n{b}")).unwrap();
+    let mut ledger = open(home).unwrap();
+    ledger.append_stamp(&c).unwrap();
+    drop(ledger);
+    for _ in 0..2 {
+        newer_snapshot(home, format!("{turn}\n{a}\n{b}"));
+        let ledger = open(home).unwrap();
+        assert_eq!(ledger.count_table("stamps").unwrap(), 3);
+        let turns = ledger.query_turns(&Query::default()).unwrap();
+        assert_eq!(turns[0].enrichment["agentId"], "C");
+    }
+}
+
+#[test]
 fn initial_legacy_import_salvages_valid_records_and_normalizes_old_tool_events() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
