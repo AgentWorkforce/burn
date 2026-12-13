@@ -490,11 +490,16 @@ mod tests {
             "anthropic":{"models":{"sonnet":{"cost":{"input":1,"output":2}}}},
             "alpha":{"models":{"anthropic/sonnet":{"cost":{"input":9,"output":9}}}},
             "openrouter":{"models":{"anthropic/sonnet":{"cost":{"input":4,"output":8}}}},
+            "synthetic":{"models":{
+                "deepseek-r1":{"cost":{"input":2,"output":4}},
+                "fireworks/models/deepseek-r1":{"cost":{"input":7,"output":9}}
+            }},
             "togetherai":{"models":{"sonnet":{"cost":{"input":3,"output":6}}}}
         }"#,
         )
         .unwrap();
         for (id, provider, cost) in [
+            ("accounts/fireworks/models/deepseek-r1", "synthetic", 2.0),
             ("openrouter/anthropic/sonnet", "openrouter", 4.0),
             ("together/anthropic/sonnet", "together", 3.0),
             ("replicate/other/sonnet:fa07", "replicate", 1.0),
@@ -532,6 +537,7 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].provider, "synthetic");
         assert_eq!(rows[0].turns, 2);
+        assert_eq!(rows[0].total_tokens, 2_000_000);
         assert_eq!(rows[0].usage.input, 1_000_000);
         assert_eq!(rows[0].usage.output, 1_000_000);
         assert_eq!(rows[0].cost.total, 3.0);

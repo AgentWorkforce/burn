@@ -1160,15 +1160,15 @@ fn uses_paying_turns_model_rate_not_emit_turns() {
             "2026-04-20T00:00:00.100Z",
         )],
     );
-    let result = attribute_hotspots(
-        &turns,
-        &HotspotsOptions {
-            pricing: &pricing,
-            content_by_session: Some(&content_by_session),
-            user_turns_by_session: None,
-            tool_result_events_by_session: None,
-        },
-    );
+    let opts = HotspotsOptions {
+        pricing: &pricing,
+        content_by_session: Some(&content_by_session),
+        user_turns_by_session: None,
+        tool_result_events_by_session: None,
+    };
+    let mut remainder = 0.0;
+    let result = attribute_with_remainders(&turns, &opts, |_, cost| remainder += cost);
+    assert!((remainder - result.unattributed_total).abs() < 1e-9);
     let a = &result.attributions[0];
     let expected_initial = (TOK as f64 / 1_000_000.0) * haiku.input;
     let expected_persistence = (TOK as f64 / 1_000_000.0) * haiku.cache_read;

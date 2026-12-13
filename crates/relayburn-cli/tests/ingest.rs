@@ -339,6 +339,52 @@ fn human_project_and_harness_rows_retain_each_buckets_token_total() {
 }
 
 #[test]
+fn human_hotspot_findings_show_severity_and_cost_in_both_views() {
+    let sandbox = Sandbox::new();
+    std::fs::copy(
+        fixture("tests/fixtures/claude/retry-loop.jsonl"),
+        sandbox
+            .dir
+            .path()
+            .join("home/.claude/projects/-tmp-project/22222222-2222-2222-2222-222222222222.jsonl"),
+    )
+    .unwrap();
+    let render = |flag: &str| {
+        let output = sandbox
+            .burn(&["hotspots", "--patterns", "retry-loop", flag])
+            .current_dir(sandbox.dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    // The bundled tariff can change. Both views must print the same positive USD amount.
+    let cost = |output: String, prefix: &str| {
+        let (amount, title) = output
+            .strip_prefix(prefix)
+            .and_then(|row| row.split_once(' '))
+            .unwrap_or_else(|| panic!("unexpected findings table: {output}"));
+        assert!(title.starts_with("Retry loop"), "{output}");
+        let usd = amount.strip_prefix('$').unwrap().parse::<f64>().unwrap();
+        assert!(usd.is_finite() && usd > 0.0, "{output}");
+        amount.to_owned()
+    };
+    let grouped = cost(
+        render("--ingest"),
+        "findings: 1 retry-loop (1) severity session usd title info retry-se ",
+    );
+    let unified = cost(
+        render("--findings"),
+        "findings: 1 severity kind session usd title info retry-loop retry-se ",
+    );
+    assert_eq!(grouped, unified);
+}
+
+#[test]
 fn human_hotspot_filters_distinguish_empty_tools_from_an_empty_project() {
     let sandbox = Sandbox::new();
     assert!(sandbox.burn(&["ingest"]).output().unwrap().status.success());
