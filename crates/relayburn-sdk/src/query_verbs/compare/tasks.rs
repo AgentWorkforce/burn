@@ -67,6 +67,14 @@ fn combine_edits(turns: &mut [EnrichedTurn], indices: &[usize]) {
     for &index in rest {
         turns[index].turn.request_count = Some(0);
     }
+    if edits && !rest.is_empty() {
+        // A retry can straddle two individually successful segments. Retain
+        // recorded retries when older records have incomplete tool lists.
+        let calls = indices
+            .iter()
+            .flat_map(|&index| &turns[index].turn.tool_calls);
+        retries = retries.max(crate::reader::classifier::retries_across(calls));
+    }
     let task = &mut turns[first].turn;
     task.request_count = Some(1);
     task.has_edits = Some(edits);

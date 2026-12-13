@@ -489,6 +489,11 @@ fn strip_env(cmd: &str) -> String {
 }
 
 pub fn count_retries(tool_calls: &[ToolCall]) -> u64 {
+    retries_across(tool_calls)
+}
+
+/// Detect edit cycles even when their tool calls span settlement boundaries.
+pub(crate) fn retries_across<'a>(tool_calls: impl IntoIterator<Item = &'a ToolCall>) -> u64 {
     let mut retries: u64 = 0;
     let mut seen_edit = false;
     let mut seen_bash_after_edit = false;

@@ -36,36 +36,6 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-/// Wipe any prior `burn.sqlite` / `content.sqlite` so the next
-/// `Ledger::open` deterministically rebuilds from `ledger.jsonl`.
-///
-/// The CLI-golden fixture keeps `ledger.jsonl` as a historical bootstrap
-/// source. The Rust SDK is sqlite-first and bootstraps `burn.sqlite` from
-/// the JSONL on open when the JSONL is newer or the sqlite DB is missing.
-///
-/// We could rely on the SDK's mtime check to do this for free, but a
-/// stale sqlite from a prior run with a *newer* mtime than the JSONL
-/// would otherwise mask snapshot drift. Wiping forces a fresh replay
-/// every test run.
-fn reset_sqlite_for_fresh_bootstrap(ledger_home: &Path) -> std::io::Result<()> {
-    if !ledger_home.join("ledger.jsonl").is_file() {
-        // No JSONL source — leave whatever sqlite is here alone and
-        // let the binary surface any resulting empty-ledger diff.
-        return Ok(());
-    }
-    for name in [
-        "burn.sqlite",
-        "burn.sqlite-shm",
-        "burn.sqlite-wal",
-        "content.sqlite",
-        "content.sqlite-shm",
-        "content.sqlite-wal",
-    ] {
-        let _ = fs::remove_file(ledger_home.join(name));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Invocation {
@@ -119,7 +89,6 @@ fn golden_diff_against_cli_snapshots() {
         .unwrap_or_else(|err| panic!("invocations.json is malformed: {err}"));
 
     let snapshots_dir = fixture_dir.join("snapshots");
-    let ledger_home = fixture_dir.join("ledger");
     // Overhead discovery walks Claude ancestors to the filesystem root and
     // the Codex/OpenCode chain to the git root, so the fixture project runs
     // from a sealed tree outside the repo: its `.git` marker bounds the
@@ -129,11 +98,17 @@ fn golden_diff_against_cli_snapshots() {
     let sealed_root = sealed_project_root(&fixture_dir.join("project"));
     let project_dir = sealed_root.join(FIXTURE_PROJECT_REL);
 
-    // The in-tree fixture is JSONL-only (the sqlite binaries are
-    // gitignored). Wipe any prior sqlite so the SDK's bootstrap-on-open
-    // (see `relayburn_sdk::ledger::bootstrap`) deterministically replays
-    // the JSONL on the binary's first `Ledger::open`.
-    reset_sqlite_for_fresh_bootstrap(&ledger_home).expect("reset sqlite for fresh bootstrap");
+    // Each invocation of this test needs its own SQLite bootstrap. Two
+    // concurrent builds must never reset a database the other is reading.
+    let ledger_home = sealed_root.join("ledger");
+    fs::create_dir(&ledger_home).expect("create isolated golden ledger");
+    for file in ["ledger.jsonl", "ledger.idx", "ledger.content.idx"] {
+        fs::copy(
+            fixture_dir.join("ledger").join(file),
+            ledger_home.join(file),
+        )
+        .expect("copy golden ledger input");
+    }
 
     // Sealed HOME so the Rust binary's eventual ingest sweep doesn't
     // discover the developer's real session stores.

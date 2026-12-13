@@ -590,3 +590,37 @@ fn resumed_task_outcomes_stay_together_but_each_model_keeps_its_tariff() {
     }
     assert_eq!(series.buckets[1].result.analyzed_turns, 0);
 }
+
+#[test]
+fn edit_retry_spanning_a_settlement_is_not_a_one_shot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut open = turn(SourceKind::Codex, CODEX, "t@1", "gpt-5.4", Some(1));
+    open.has_edits = Some(true);
+    open.tool_calls[0].name = "Edit".into();
+    let mut resumed = turn(SourceKind::Codex, CODEX, "t", "gpt-5.4", Some(2));
+    resumed.has_edits = Some(true);
+    resumed.tool_calls[0].name = "Bash".into();
+    let mut next_edit = open.tool_calls[0].clone();
+    next_edit.id = "second-edit".into();
+    resumed.tool_calls.push(next_edit);
+    ledger.raw_mut().append_turns(&[open, resumed]).unwrap();
+    let report = ledger
+        .compare(CompareOptions {
+            models: vec!["gpt-5.4".into(), "gpt-5".into()],
+            per: CountUnit::Turn,
+            min_sample: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    let cell = report.cells.iter().find(|c| !c.no_data).unwrap();
+    assert_eq!(
+        (
+            cell.turns,
+            cell.edit_turns,
+            cell.one_shot_turns,
+            cell.median_retries
+        ),
+        (1, 1, 0, Some(1.0))
+    );
+}
