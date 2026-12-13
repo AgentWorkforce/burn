@@ -234,31 +234,37 @@ pub(super) fn share_turn(
             return Ok(false);
         }
     }
-    // Only an upper message endpoint closes the set of possible rowids.
-    // Without one, an appended message can still satisfy both selectors.
-    let Some(span) = spans
-        .into_iter()
-        .flatten()
-        .find(|s| s.rows.end() != &i64::MAX)
+    // A later import can correct a turn's timestamp. Only the selectors'
+    // time bounds above prove temporal separation. Intersect the resolved
+    // message intervals without consulting the current turn timestamps.
+    let Some(scope) = spans.into_iter().flatten().next() else {
+        return Ok(true);
+    };
+    let mut first = i64::MIN;
+    let mut last = i64::MAX;
+    for span in spans.into_iter().flatten() {
+        first = first.max(*span.rows.start());
+        last = last.min(*span.rows.end());
+    }
+    if (first..=last).is_empty() {
+        return Ok(false);
+    }
+    let Some(message) = a
+        .selector
+        .message_id
+        .as_ref()
+        .or(b.selector.message_id.as_ref())
     else {
         return Ok(true);
     };
-    let bounds = &span.rows;
-    let mut stmt = conn.prepare_cached(
-        "SELECT rowid, record_json FROM turns WHERE rowid BETWEEN ?1 AND ?2
-         AND (?3 IS NULL OR session_id = ?3)",
-    )?;
-    let mut rows = stmt.query(rusqlite::params![bounds.start(), bounds.end(), session])?;
-    while let Some(row) = rows.next()? {
-        let rowid = row.get(0)?;
-        let Ok(turn) = serde_json::from_str(&row.get::<_, String>(1)?) else {
-            continue;
-        };
-        if left.matches(&turn, rowid) && right.matches(&turn, rowid) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    // A missing point target may still arrive. If present, the primary
+    // key gives its exact position without scanning or decoding turns.
+    conn.query_row(
+        "SELECT COALESCE((SELECT rowid BETWEEN ?4 AND ?5 FROM turns
+         WHERE source = ?1 AND session_id = ?2 AND message_id = ?3), 1)",
+        rusqlite::params![scope.source, scope.session, message, first, last],
+        |row| row.get(0),
+    )
 }
 
 /// Check the remaining selector constraints after resolving message bounds.

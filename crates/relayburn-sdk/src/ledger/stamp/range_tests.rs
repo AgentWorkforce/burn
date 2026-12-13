@@ -84,7 +84,11 @@ fn overlap_checks_include_ties_and_future_messages_but_exclude_distinct_sessions
     let tmp = TempDir::new().unwrap();
     let mut ledger = open(&tmp);
     ledger
-        .append_turns(&[make_turn("s", "one", "1"), make_turn("t", "other", "1")])
+        .append_turns(&[
+            make_turn("s", "earlier", "0"),
+            make_turn("s", "one", "1"),
+            make_turn("t", "other", "1"),
+        ])
         .unwrap();
     let overlaps = |a: &Stamp, b: &Stamp| share_turn(&ledger.conns.burn, a, b).unwrap();
     let mut first = range_stamp("a", None, Some("one"), None);
@@ -95,6 +99,13 @@ fn overlap_checks_include_ties_and_future_messages_but_exclude_distinct_sessions
     assert!(!overlaps(&first, &other));
     other.selector.session_id = Some("s".into());
     assert!(overlaps(&first, &other));
+    let mut point = other.clone();
+    point.selector.message_id = Some("one".into());
+    assert!(overlaps(&first, &point));
+    point.selector.message_id = Some("earlier".into());
+    assert!(!overlaps(&first, &point));
+    point.selector.message_id = Some("later".into());
+    assert!(overlaps(&point, &first));
     let missing = range_stamp("future", None, Some("unseen"), Some("later"));
     assert!(overlaps(&missing, &other));
 

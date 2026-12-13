@@ -394,6 +394,26 @@ fn a_stamps_only_restore_preserves_order_until_the_session_is_ingested() {
 }
 
 #[test]
+fn a_corrected_turn_timestamp_does_not_reverse_saved_stamp_order() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let turn = turn_envelope_line("a", "one", 1);
+    let b = STAMP.replace("child", "B");
+    let a = STAMP.replace("child", "A").replace(
+        r#""sessionId":"a""#,
+        r#""sessionId":"a","range":{"toMessageId":"one","fromTs":"2025-01-02T00:00:00Z"}"#,
+    );
+    fs::write(home.join("ledger.jsonl"), &b).unwrap();
+    drop(open(home).unwrap());
+    newer_snapshot(home, format!("{turn}\n{a}\n{b}"));
+    drop(open(home).unwrap());
+    newer_snapshot(home, turn.replace("2025-01-01", "2025-01-02"));
+    let ledger = open(home).unwrap();
+    let rows = ledger.query_turns(&Query::default()).unwrap();
+    assert_eq!(rows[0].enrichment["agentId"], "B");
+}
+
+#[test]
 fn snapshot_order_only_supersedes_live_tags_on_overlapping_message_ranges() {
     let turns = format!(
         "{}\n{}",
