@@ -364,20 +364,12 @@ fn grok_reconciles_inferences_independently_of_the_turn_record() {
 #[test]
 fn old_watermark_reconciles_dormant_sources_once_and_honors_launcher_stamps() {
     let sandbox = Sandbox::new();
-    for harness in [PendingStampHarness::Cursor, PendingStampHarness::Grok] {
-        let mut enrichment = Enrichment::new();
-        enrichment.insert("persona".into(), "review".into());
-        write_pending_stamp(WriteOptions {
-            harness,
-            ledger_home: Some(sandbox.ledger_home()),
-            cwd: "/tmp/project".into(),
-            enrichment,
-            ..Default::default()
-        })
-        .unwrap();
+    for (harness, file) in [
+        (PendingStampHarness::Cursor, cursor(&sandbox).unwrap()),
+        (PendingStampHarness::Grok, grok(&sandbox, MEASURED).unwrap()),
+    ] {
+        stamp_launch(&sandbox, harness, "/tmp/project", &file);
     }
-    cursor(&sandbox).unwrap();
-    grok(&sandbox, MEASURED).unwrap();
     let claude = sandbox
         .claude_project()
         .join(format!("{SIMPLE_SESSION}.jsonl"));

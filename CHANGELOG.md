@@ -59,6 +59,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Analysis and quality
 
+- Launcher stamp tests now use the recorded session file time and check the one-millisecond matching boundary, avoiding intermittent failures on CI.
 - `burn overhead` and `burn analyze` discover the default Claude Code, Codex, and OpenCode user/ancestor/project instruction chains with harness-accurate precedence, boundaries, deduplication, and scope labels.
 - `@relayburn/mcp` now exposes summary, hotspots, overhead attribution,
   overhead trimming, and model comparison as read-only MCP tool factories.

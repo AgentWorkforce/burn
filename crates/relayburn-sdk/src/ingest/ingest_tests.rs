@@ -4,6 +4,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use tempfile::TempDir;
 
@@ -395,26 +396,49 @@ fn a_replaced_store_resyncs_without_duplicates() {
     assert_eq!(turn_ids(&ledger, SIMPLE_SESSION).len(), 1);
 }
 
+fn stamp(
+    sandbox: &Sandbox,
+    harness: PendingStampHarness,
+    cwd: &str,
+    spawn: SystemTime,
+) -> Enrichment {
+    let mut enrichment = Enrichment::new();
+    enrichment.insert("persona".to_string(), "code-reviewer".to_string());
+    write_pending_stamp(WriteOptions {
+        harness,
+        ledger_home: Some(sandbox.ledger_home()),
+        cwd: cwd.to_string(),
+        enrichment: enrichment.clone(),
+        spawn_start_ts: Some(spawn),
+        ..Default::default()
+    })
+    .unwrap();
+    enrichment
+}
+
+fn stamp_launch(
+    sandbox: &Sandbox,
+    harness: PendingStampHarness,
+    cwd: &str,
+    file: &Path,
+) -> Enrichment {
+    // Model a launch one second before the recorded write. A fresh file's
+    // mtime can lag the wall clock by more than the matcher's 1 ms tolerance.
+    let written = fs::metadata(file).unwrap().modified().unwrap();
+    stamp(sandbox, harness, cwd, written - Duration::from_secs(1))
+}
+
 #[test]
 fn a_pending_stamp_tags_the_session_it_launched() {
     let sandbox = Sandbox::new();
     let cwd = sandbox.dir.path().join("project");
     fs::create_dir_all(&cwd).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
-    let mut enrichment = Enrichment::new();
-    enrichment.insert("persona".to_string(), "code-reviewer".to_string());
-    write_pending_stamp(WriteOptions {
-        harness: PendingStampHarness::Claude,
-        ledger_home: Some(sandbox.ledger_home()),
-        cwd: cwd.clone(),
-        enrichment: enrichment.clone(),
-        ..Default::default()
-    })
-    .unwrap();
     let file = sandbox
         .claude_project()
         .join(format!("{SIMPLE_SESSION}.jsonl"));
     fs::write(&file, claude_transcript(SIMPLE_SESSION, &cwd, &["hi"])).unwrap();
+    let enrichment = stamp_launch(&sandbox, PendingStampHarness::Claude, &cwd, &file);
 
     let mut ledger = sandbox.ledger();
     let report = sandbox.ingest(&mut ledger);
@@ -778,32 +802,12 @@ fn a_session_that_fails_to_land_is_read_again_next_time() {
     assert_eq!(turn_ids(&ledger, SIMPLE_SESSION).len(), 1);
 }
 
-fn stamp(sandbox: &Sandbox, harness: PendingStampHarness, cwd: &str, spawn: std::time::SystemTime) {
-    let mut enrichment = Enrichment::new();
-    enrichment.insert("persona".to_string(), "code-reviewer".to_string());
-    write_pending_stamp(WriteOptions {
-        harness,
-        ledger_home: Some(sandbox.ledger_home()),
-        cwd: cwd.to_string(),
-        enrichment,
-        spawn_start_ts: Some(spawn),
-        ..Default::default()
-    })
-    .unwrap();
-}
-
 #[test]
 fn a_pending_codex_stamp_tags_the_codex_session_it_launched() {
     let sandbox = Sandbox::new();
     let cwd = sandbox.dir.path().join("project");
     fs::create_dir_all(&cwd).unwrap();
     let cwd = cwd.to_string_lossy().into_owned();
-    stamp(
-        &sandbox,
-        PendingStampHarness::Codex,
-        &cwd,
-        std::time::SystemTime::now(),
-    );
     let dir = sandbox.home().join(".codex/sessions/2026/04/20");
     fs::create_dir_all(&dir).unwrap();
     let rollout = [
@@ -826,39 +830,45 @@ fn a_pending_codex_stamp_tags_the_codex_session_it_launched() {
         ),
     ]
     .concat();
-    fs::write(
-        dir.join("rollout-2026-04-20T00-00-00-sess_stamped.jsonl"),
-        rollout,
-    )
-    .unwrap();
+    let file = dir.join("rollout-2026-04-20T00-00-00-sess_stamped.jsonl");
+    fs::write(&file, rollout).unwrap();
+    let enrichment = stamp_launch(&sandbox, PendingStampHarness::Codex, &cwd, &file);
     let mut ledger = sandbox.ledger();
     let report = sandbox.ingest(&mut ledger);
     assert_eq!(report.applied_pending_stamps, 1, "{report:?}");
+    let turns = ledger
+        .query_turns(&Query::for_session("sess_stamped"))
+        .unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].enrichment, enrichment);
 }
 
 #[test]
-fn a_stamp_written_after_the_session_was_last_written_is_not_its_launcher() {
-    let sandbox = Sandbox::new();
-    let cwd = sandbox.dir.path().join("project");
-    fs::create_dir_all(&cwd).unwrap();
-    let cwd = cwd.to_string_lossy().into_owned();
-    let file = sandbox
-        .claude_project()
-        .join(format!("{SIMPLE_SESSION}.jsonl"));
-    fs::write(&file, claude_transcript(SIMPLE_SESSION, &cwd, &["hi"])).unwrap();
-    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
-    stamp(&sandbox, PendingStampHarness::Claude, &cwd, later);
-    let mut ledger = sandbox.ledger();
-    let report = sandbox.ingest(&mut ledger);
-    assert_eq!(report.appended_turns, 1);
-    assert_eq!(report.applied_pending_stamps, 0);
+fn a_pending_stamp_tolerates_only_one_millisecond_of_file_clock_skew() {
+    for (lag_ms, expected) in [(0, 1), (1, 1), (2, 0), (3_600_000, 0)] {
+        let sandbox = Sandbox::new();
+        let cwd = sandbox.dir.path().join("project");
+        fs::create_dir_all(&cwd).unwrap();
+        let cwd = cwd.to_string_lossy().into_owned();
+        let file = sandbox
+            .claude_project()
+            .join(format!("{SIMPLE_SESSION}.jsonl"));
+        fs::write(&file, claude_transcript(SIMPLE_SESSION, &cwd, &["hi"])).unwrap();
+        let written = fs::metadata(&file).unwrap().modified().unwrap();
+        let spawn = written + Duration::from_millis(lag_ms);
+        stamp(&sandbox, PendingStampHarness::Claude, &cwd, spawn);
+        let mut ledger = sandbox.ledger();
+        let report = sandbox.ingest(&mut ledger);
+        assert_eq!(report.appended_turns, 1);
+        assert_eq!(report.applied_pending_stamps, expected, "lag: {lag_ms} ms");
+    }
 }
 
 #[test]
 fn ingest_reports_each_phase_to_its_progress_sink() {
     let sandbox = Sandbox::new();
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let sink = seen.clone();
+    let sink = std::sync::Arc::clone(&seen);
     let opts = IngestOptions {
         on_progress: Some(Box::new(move |phase: &str| {
             sink.lock().unwrap().push(phase.to_string())
@@ -922,20 +932,16 @@ fn a_copilot_session_bills_its_calls_and_its_shutdown_totals_once() {
 #[test]
 fn an_opencode_launcher_stamp_lands_on_the_opencode_session_it_spawned() {
     let sandbox = Sandbox::new();
-    let mut enrichment = Enrichment::new();
-    enrichment.insert("persona".to_string(), "code-reviewer".to_string());
-    write_pending_stamp(WriteOptions {
-        harness: PendingStampHarness::Opencode,
-        ledger_home: Some(sandbox.ledger_home()),
-        cwd: "/tmp/project".into(),
-        enrichment,
-        ..Default::default()
-    })
-    .unwrap();
     let storage = sandbox.place("opencode/simple/storage", ".local/share/opencode/storage");
-    // Written after the spawn, as a session the launcher started is.
+    // Refresh the copied fixture so the stamp falls within its 24-hour lifetime.
     let session = storage.join("session/global/ses_simple.json");
     fs::write(&session, fs::read(&session).unwrap()).unwrap();
+    stamp_launch(
+        &sandbox,
+        PendingStampHarness::Opencode,
+        "/tmp/project",
+        &session,
+    );
     let mut ledger = sandbox.ledger();
     assert_eq!(sandbox.ingest(&mut ledger).applied_pending_stamps, 1);
 }

@@ -305,7 +305,6 @@ coverage_min_pct = 91.7
 "crates/relayburn-sdk/src/query_verbs/summary/mod.rs" = 1
 
 [baseline.lint_groups.api]
-"clippy::clone_on_ref_ptr@crates/relayburn-sdk/src/ingest/ingest_tests.rs#L861" = 1
 "clippy::clone_on_ref_ptr@crates/relayburn-sdk/src/ledger/tests.rs#L1058" = 1
 "clippy::clone_on_ref_ptr@crates/relayburn-sdk/src/ledger/tests.rs#L128" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-cli/src/commands/analyze/human.rs::hotspots" = 1
