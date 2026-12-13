@@ -76,6 +76,8 @@ pub struct PricingTable {
     /// provider id → model id → that provider's own tariff, kept only for
     /// [`BILLING_PROVIDERS`].
     billed: HashMap<String, HashMap<String, ModelCost>>,
+    /// Explicitly inserted or overlaid IDs win across router spellings.
+    overrides: HashSet<String>,
 }
 
 impl PricingTable {
@@ -97,8 +99,8 @@ impl PricingTable {
             .or_else(|| self.get(model))
     }
 
-    /// Prefer the named provider across all spellings before considering
-    /// another provider's price for a more specific spelling.
+    /// Match user overrides in candidate order first. Among bundled prices,
+    /// prefer the named router across spellings before shared tariffs.
     pub(crate) fn routed_rate(
         &self,
         original: &str,
@@ -109,6 +111,9 @@ impl PricingTable {
             .into_iter()
             .flatten()
             .filter(|id| *id != original);
+        if let Some(id) = ids.clone().find(|id| self.overrides.contains(*id)) {
+            return self.rate(id, provider);
+        }
         provider
             .and_then(|name| self.billed.get(name))
             .and_then(|table| ids.clone().find_map(|id| table.get(id)))
@@ -128,6 +133,7 @@ impl PricingTable {
         for models in self.billed.values_mut() {
             models.remove(&model);
         }
+        self.overrides.insert(model.clone());
         self.models.insert(model, cost);
     }
 
@@ -1358,5 +1364,44 @@ mod tests {
             &pricing,
         );
         assert_eq!(actual, Some(&expected));
+    }
+
+    #[test]
+    fn routed_rates_honor_override_spelling_before_provider_fallbacks() {
+        use crate::analyze::cost::lookup_model_rate;
+        let builtin = parse_pricing(
+            r#"{
+                "alpha": {"models": {"anthropic/sonnet": {"cost":{"input":9,"output":9}}}},
+                "togetherai": {"models": {"sonnet": {"cost":{"input":3,"output":6}}}}
+            }"#,
+        )
+        .unwrap();
+        let input = |table: &PricingTable| {
+            lookup_model_rate("together/anthropic/sonnet", None, table)
+                .unwrap()
+                .input
+        };
+        assert_eq!(input(&builtin), 3.0);
+        let mut pricing = builtin.clone();
+        pricing.merge(
+            parse_pricing(
+                r#"{
+                "user": {"models": {"anthropic/sonnet": {"cost":{"input":999,"output":999}}}},
+                "togetherai": {"models": {"sonnet": {"cost":{"input":3,"output":6}}}}
+            }"#,
+            )
+            .unwrap(),
+        );
+        assert_eq!(input(&pricing), 999.0);
+
+        let mut pricing = parse_pricing(
+            r#"{"togetherai":{"models":{"anthropic/sonnet":{"cost":{"input":5,"output":7}}}}}"#,
+        )
+        .unwrap();
+        pricing.merge(
+            parse_pricing(r#"{"user":{"models":{"sonnet":{"cost":{"input":777,"output":777}}}}}"#)
+                .unwrap(),
+        );
+        assert_eq!(input(&pricing), 777.0);
     }
 }

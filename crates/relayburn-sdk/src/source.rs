@@ -60,6 +60,7 @@ pub(crate) const TAIL_GRACE_MS: i64 = 120_000;
 pub(crate) struct Billing {
     pub now_ms: i64,
     pub billed: HashSet<String>,
+    pub grok_covered: bool,
 }
 
 impl Billing {
@@ -79,6 +80,7 @@ impl Billing {
         Self {
             now_ms,
             billed: HashSet::new(),
+            grok_covered: false,
         }
     }
 }

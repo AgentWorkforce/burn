@@ -234,15 +234,23 @@ pub(super) fn find_overhead_files_with_roots(
     add_claude_ancestor_chain(&mut found, project_path, project_scope_root, roots);
     add_codex_project_chain(&mut found, &project_chain);
     add_opencode_project_chain(&mut found, &project_chain);
-    // Only the project root has a shared startup convention. Conditional
-    // Cursor rules and Grok prompt snapshots require session-level evidence.
-    for source in [SourceKind::Cursor, SourceKind::Grok] {
+    // Cursor's conditional rules require session-level evidence.
+    add_file(
+        &mut found,
+        OverheadFileKind::AgentsMd,
+        &project_scope_root.join("AGENTS.md"),
+        OverheadFileScope::Project,
+        SourceKind::Cursor,
+        usize::MAX,
+    );
+    // Grok loads project rules from the worktree root down to the CWD.
+    for dir in &project_chain {
         add_file(
             &mut found,
             OverheadFileKind::AgentsMd,
-            &project_scope_root.join("AGENTS.md"),
+            &dir.join("AGENTS.md"),
             OverheadFileScope::Project,
-            source,
+            SourceKind::Grok,
             usize::MAX,
         );
     }

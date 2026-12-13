@@ -270,6 +270,9 @@ fn a_zero_request_task_adds_no_request() {
     let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
     let mut idle = turn(SourceKind::Codex, CODEX, "t1", "gpt-5.4", Some(0));
     idle.usage = Usage::default();
+    idle.has_edits = Some(true);
+    idle.retries = Some(2);
+    idle.tool_calls[0].name = "Edit".into();
     handle.raw_mut().append_turns(&[idle]).unwrap();
     assert_eq!(
         handle
@@ -295,6 +298,12 @@ fn a_zero_request_task_adds_no_request() {
         .unwrap();
     assert_eq!(comparison.analyzed_turns, 0);
     assert_eq!(comparison.totals["gpt-5.4"].turns, 0);
+    let cell = comparison
+        .cells
+        .iter()
+        .find(|c| c.model == "gpt-5.4")
+        .unwrap();
+    assert_eq!((cell.edit_turns, cell.median_retries), (1, Some(2.0)));
 }
 
 #[test]
@@ -735,4 +744,45 @@ fn a_different_model_can_run_the_check_between_edits() {
             assert_eq!(outcome, (0, 0, None));
         }
     }
+}
+
+#[test]
+fn resumed_unpriced_segments_warn_in_each_bucket_without_counting_new_tasks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let start = turn(SourceKind::Codex, CODEX, "t@1", "gpt-5.4", Some(2));
+    let mut data = vec![start];
+    for (id, day, requests) in [("t@20", 24, 3), ("t@30", 24, 2), ("t", 25, 1)] {
+        let mut t = turn(
+            SourceKind::Codex,
+            CODEX,
+            id,
+            "unpriced-resume",
+            Some(requests),
+        );
+        t.ts = format!("2026-04-{day}T00:00:00.000Z");
+        data.push(t);
+    }
+    handle.raw_mut().append_turns(&data).unwrap();
+    let opts = |per| SummaryReportOptions {
+        per,
+        since: Some("2026-04-23T00:00:00Z".into()),
+        until: Some("2026-04-25T00:00:01Z".into()),
+        ..Default::default()
+    };
+    let series = |per| {
+        handle
+            .summary_timeseries(opts(per), 86_400)
+            .unwrap()
+            .buckets
+            .iter()
+            .map(|b| (b.turn_count, b.unpriced_turns))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(series(CountUnit::Request), [(2, 0), (5, 5), (1, 1)]);
+    assert_eq!(series(CountUnit::Turn), [(1, 0), (0, 1), (0, 1)]);
+    let report = grouped(&handle, opts(CountUnit::Turn));
+    assert_eq!((report.turn_count, report.unpriced_turns), (1, 1));
+    assert_eq!(report.unpriced_models, ["unpriced-resume"]);
+    assert_eq!(report.cost_per_request, None);
 }

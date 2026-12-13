@@ -68,6 +68,44 @@ fn turns(ledger: &Ledger, sid: &str) -> anyhow::Result<Vec<TurnRecord>> {
 }
 
 #[test]
+fn cursor_and_grok_report_coverage_for_empty_loaded_results() {
+    for (source, id) in [
+        (ai_hist::Source::Cursor, "cursor-1"),
+        (ai_hist::Source::Grok, "grok-1"),
+    ] {
+        let sandbox = Sandbox::new();
+        let path = match source {
+            ai_hist::Source::Cursor => cursor(&sandbox).unwrap(),
+            _ => grok(&sandbox, MEASURED).unwrap(),
+        };
+        let chat = fs::read_to_string(&path).unwrap();
+        let without_results: Vec<_> = chat
+            .lines()
+            .filter(|l| !l.contains("tool_result"))
+            .collect();
+        fs::write(path, without_results.join("\n") + "\n").unwrap();
+        let mut ledger = sandbox.ledger();
+        sandbox.ingest(&mut ledger);
+        let store = crate::source::locate::open_store(&sandbox.options().store).unwrap();
+        let reference = ai_hist::SessionRef::id(source, id);
+        let mut evidence = store
+            .session(&reference, crate::source::records_query())
+            .unwrap()
+            .unwrap();
+        assert!(evidence.tool_results.is_empty());
+        for expected in [true, false] {
+            let records =
+                crate::source::records_from_evidence(&evidence, &crate::source::Billing::settled());
+            let coverage = &records.turns[0].fidelity.as_ref().unwrap().coverage;
+            assert_eq!(coverage.has_tool_result_events, expected);
+            evidence
+                .loaded
+                .retain(|k| *k != ai_hist::EvidenceKind::SessionEvent);
+        }
+    }
+}
+
+#[test]
 fn cursor_preserves_untimed_messages_and_only_prices_actual_usage() {
     let sandbox = Sandbox::new();
     let path = cursor(&sandbox).unwrap();
@@ -152,9 +190,26 @@ fn grok_context_is_never_billed_and_linked_children_keep_their_parent() {
 #[test]
 fn grok_late_inferences_only_cover_context_in_their_turn_window() {
     // The chat's turn spans 10:00:00 through 10:00:03 inclusive.
-    for (shell, reply, covered) in [("01.500", "03.000", true), ("03.001", "03.500", false)] {
+    for (shell, reply, covered) in [
+        ("01.500", "03.000", true),
+        ("03.001", "03.500", false),
+        ("timeless", "03.500", true),
+        ("00.000", "03.500", false),
+    ] {
         let sandbox = Sandbox::new();
         grok(&sandbox, "").unwrap();
+        if matches!(shell, "timeless" | "00.000") {
+            // The chat begins later than the fallback time used for
+            // unified events which carry no timestamp.
+            let path = sandbox
+                .home()
+                .join(".grok/sessions/%2Ftmp%2Fproject/grok-1/updates.jsonl");
+            let raw = fs::read_to_string(&path).unwrap().replace(
+                "\"turnStartMs\":1789898400000",
+                "\"turnStartMs\":1789898401000",
+            );
+            fs::write(path, raw).unwrap();
+        }
         let mut handle =
             crate::Ledger::open(crate::LedgerOpenOptions::with_home(sandbox.ledger_home()))
                 .unwrap();
@@ -166,10 +221,15 @@ fn grok_late_inferences_only_cover_context_in_their_turn_window() {
 "#;
         fs::write(
             log.join("unified.jsonl"),
-            entries.replace("SHELL", shell).replace("REPLY", reply),
+            entries
+                .replace("SHELL", shell)
+                .replace("REPLY", reply)
+                .replace("\"ts\":\"2026-09-20T10:00:timelessZ\",", ""),
         )
         .unwrap();
         sandbox.ingest(handle.raw_mut());
+        assert_eq!(sandbox.ingest(handle.raw_mut()).appended_turns, 0);
+        assert_eq!(sandbox.ingest(handle.raw_mut()).scanned_sessions, 0);
         let rows = turns(handle.raw(), "grok-1").unwrap();
         let chat = rows.iter().find(|t| !t.tool_calls.is_empty()).unwrap();
         assert_eq!(chat.tool_calls[0].name, "Bash");

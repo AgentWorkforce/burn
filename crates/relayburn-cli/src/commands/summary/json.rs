@@ -76,7 +76,10 @@ pub(super) fn format_timeseries_bucket_line(bucket: &SummaryBucket) -> String {
 }
 
 pub(super) fn format_bucket_cost(bucket: &SummaryBucket) -> String {
-    if bucket.turn_count > 0 && bucket.unpriced_turns >= bucket.turn_count {
+    if bucket.unpriced_turns > 0
+        && bucket.unpriced_turns >= bucket.turn_count
+        && bucket.total_cost.total == 0.0
+    {
         "unpriced".to_string()
     } else if bucket.unpriced_turns > 0 {
         format!(

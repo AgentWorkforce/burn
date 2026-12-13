@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use phf::phf_set;
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::cost::{cost_for_turn, effective_model_rate, lookup_model_rate};
+use crate::analyze::cost::cost_for_turn;
 
 mod charge;
 use crate::analyze::pricing::PricingTable;
@@ -277,6 +277,15 @@ pub(crate) fn attribute_hotspots(
     turns: &[TurnRecord],
     opts: &HotspotsOptions<'_>,
 ) -> HotspotsResult {
+    attribute_with_remainders(turns, opts, |_, _| {})
+}
+
+/// Keep the portion of each bill not allocated to tool calls with its payer.
+pub(crate) fn attribute_with_remainders(
+    turns: &[TurnRecord],
+    opts: &HotspotsOptions<'_>,
+    mut remainder: impl FnMut(&TurnRecord, f64),
+) -> HotspotsResult {
     // First-seen session ordering matches the TS `Map` iteration semantics.
     // Borrow turns rather than cloning — nothing below mutates them and the
     // input slice outlives every aggregation step.
@@ -311,6 +320,7 @@ pub(crate) fn attribute_hotspots(
             tool_results_by_turn.as_ref(),
             user_turns,
             &bytes_index,
+            &mut remainder,
         );
 
         let session_grand = session_result.grand_total;
@@ -402,15 +412,8 @@ fn attribute_session(
     tool_results_by_turn: Option<&HashMap<u64, PerTurnContent>>,
     user_turns: &[UserTurnRecord],
     bytes_by_tool_use_id: &ToolBytesIndex,
+    remainder: &mut impl FnMut(&TurnRecord, f64),
 ) -> SessionAttribution {
-    if turns.is_empty() {
-        return SessionAttribution {
-            attributions: Vec::new(),
-            method: AttributionMethod::EvenSplit,
-            grand_total: 0.0,
-        };
-    }
-
     // Build the size index. User-turn blocks win over content-sidecar
     // estimates when both are available (see `prefers user-turn block sizes`).
     let mut size_by_tool_use_id: HashMap<String, u64> = HashMap::new();
@@ -456,35 +459,28 @@ fn attribute_session(
     let mut grand_total = 0.0_f64;
 
     for &turn in turns {
-        let turn_rate = lookup_model_rate(&turn.model, Some(turn.source), pricing)
-            .map(|rate| effective_model_rate(&turn.usage, rate));
-
-        // Accumulate the per-turn grand total in this same pass. Routes
-        // through the canonical `cost_for_turn` so hotspots stays in
-        // lock-step with `cost.rs` for source-specific reasoning billing
-        // (Codex `included_in_output`, models with a separate reasoning
-        // tariff, etc.).
-        if let Some(b) = cost_for_turn(turn, pricing) {
-            grand_total += b.total;
-        }
+        // A known model can still have unpriced usage. Both the session
+        // total and the tool charges must use the same canonical bill.
+        let bill = cost_for_turn(turn, pricing);
+        let total = bill.as_ref().map_or(0.0, |cost| cost.total);
+        grand_total += total;
 
         // 1) Initial cost: this turn pays for tool_results emitted on the
         //    previous turn. Use THIS turn's rate and (input/cacheCreate) mix
         //    — not the emit turn's.
-        if !pending_initial.is_empty() {
-            pay_initial(
-                &mut attributions,
-                &pending_initial,
-                turn,
-                turn_rate.as_ref(),
-                have_any_sizes,
-            );
-        }
+        let initial = pay_initial(
+            &mut attributions,
+            &pending_initial,
+            turn,
+            bill.as_ref(),
+            have_any_sizes,
+        );
 
         // 2) Persistence cost: each still-cached prior tool_result rides
         //    along in this turn's cacheRead. A result of unknown size (no
         //    sizes at all) or one the cacheRead no longer covers pays none.
-        pay_persistence(&mut attributions, &riding_active, turn, turn_rate.as_ref());
+        let cached = pay_persistence(&mut attributions, &riding_active, turn, bill.as_ref());
+        remainder(turn, (total - initial - cached).max(0.0));
 
         // 3) Promote yesterday's pendingInitial into the riding-active set,
         //    then emit attributions for this turn's own tool_uses (they'll

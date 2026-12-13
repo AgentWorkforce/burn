@@ -1031,6 +1031,71 @@ fn caps_sibling_persistence_at_turns_actual_cache_read() {
 }
 
 #[test]
+fn unpriced_input_only_turns_attribute_tokens_without_charging_dollars() {
+    use crate::reader::{Coverage, Fidelity, UsageGranularity};
+    let pricing = load_builtin_pricing();
+    for (source, model) in [
+        (SourceKind::Cursor, "gpt-5"),
+        (SourceKind::Grok, "grok-4.5"),
+    ] {
+        let emit = turn(
+            "s",
+            "emit",
+            0,
+            "",
+            model,
+            empty_usage(),
+            vec![tc("read", "Read", Some("x"))],
+            source,
+        );
+        let mut payer = turn(
+            "s",
+            "pay",
+            1,
+            "",
+            model,
+            Usage {
+                input: 1000,
+                cache_read: 1000,
+                ..empty_usage()
+            },
+            vec![],
+            source,
+        );
+        assert!(cost_for_turn(&payer, &pricing).is_some());
+        payer.fidelity = Some(Fidelity::new(
+            UsageGranularity::PerTurn,
+            Coverage {
+                has_input_tokens: true,
+                has_cache_read_tokens: true,
+                ..Coverage::default()
+            },
+        ));
+        assert!(cost_for_turn(&payer, &pricing).is_none());
+        let mut cached = payer.clone();
+        cached.message_id = "cached".into();
+        cached.turn_index = 2;
+        let content = HashMap::from([(
+            "s".into(),
+            vec![tool_result_content("s", "read", "some output", "")],
+        )]);
+        let result = attribute_hotspots(
+            &[emit, payer, cached],
+            &HotspotsOptions {
+                pricing: &pricing,
+                content_by_session: Some(&content),
+                user_turns_by_session: None,
+                tool_result_events_by_session: None,
+            },
+        );
+        let tool = &result.attributions[0];
+        assert!(tool.initial_tokens > 0.0 && tool.persistence_tokens > 0.0);
+        assert_eq!((tool.initial_cost, tool.persistence_cost), (0.0, 0.0));
+        assert_eq!((result.grand_total, result.unattributed_total), (0.0, 0.0));
+    }
+}
+
+#[test]
 fn uses_paying_turns_model_rate_not_emit_turns() {
     let pricing = load_builtin_pricing();
     let sonnet = pricing.get("claude-sonnet-4-6").unwrap().clone();

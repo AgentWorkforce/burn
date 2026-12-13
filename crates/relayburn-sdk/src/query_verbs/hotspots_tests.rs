@@ -40,6 +40,10 @@ fn grouped_hotspots_only_charge_a_shared_sessions_output_to_the_calling_project(
     }))
     .unwrap();
     handle.raw_mut().append_user_turns(&[user]).unwrap();
+    let HotspotsResult::Attribution(full) = handle.hotspots(Default::default()).unwrap() else {
+        panic!("expected attribution");
+    };
+    assert!(full.attributed_total > 0.0);
     for patterns in [Some(vec!["tool-output-bloat".into()]), None] {
         let HotspotsResult::Project { rows } = handle
             .hotspots(HotspotsOptions {
@@ -59,6 +63,15 @@ fn grouped_hotspots_only_charge_a_shared_sessions_output_to_the_calling_project(
                     assert_eq!(findings.len(), usize::from(is_a), "project {}", row.project);
                 }
                 HotspotsResult::Attribution(report) => {
+                    assert_eq!(report.bash.len(), 1);
+                    let call = &report.bash[0];
+                    assert_eq!(call.args_hash, row.project);
+                    assert_eq!(call.initial_tokens, if is_a { 10.0 } else { 0.0 });
+                    assert_eq!(
+                        report.attributed_total,
+                        if is_a { full.attributed_total } else { 0.0 }
+                    );
+                    assert!(report.unattributed_total >= 0.0);
                     assert_eq!(
                         report.sessions[0].attribution_method == AttributionMethod::Sized,
                         is_a
@@ -68,6 +81,66 @@ fn grouped_hotspots_only_charge_a_shared_sessions_output_to_the_calling_project(
             }
         }
     }
+}
+
+#[test]
+fn grouped_hotspots_keep_the_next_projects_payment_without_double_counting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    for (project, index, input) in [("caller", 0, 0), ("payer", 1, 1000)] {
+        let calls = if index == 0 {
+            json!([{"id":"x", "name":"Bash", "argsHash":"cmd", "target":"git status"}])
+        } else {
+            json!([])
+        };
+        let row = serde_json::from_value(json!({
+            "v": 1, "source": "codex", "sessionId": "s", "messageId": project,
+            "turnIndex": index, "ts": format!("2026-04-23T00:00:0{index}.000Z"),
+            "model": "gpt-5.4", "projectKey": project,
+            "usage": {"input": input, "output": 1, "reasoning": 0, "cacheRead": 0,
+                      "cacheCreate5m": 0, "cacheCreate1h": 0},
+            "toolCalls": calls
+        }))
+        .unwrap();
+        handle.raw_mut().append_turns(&[row]).unwrap();
+    }
+    let HotspotsResult::Attribution(full) = handle.hotspots(Default::default()).unwrap() else {
+        panic!("expected attribution");
+    };
+    let HotspotsResult::Project { rows } = handle
+        .hotspots(HotspotsOptions {
+            group_by: Some(HotspotsGroupBy::Project),
+            ..Default::default()
+        })
+        .unwrap()
+    else {
+        panic!("expected projects");
+    };
+    let mut grand = 0.0;
+    let mut billed = 0.0;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let HotspotsResult::Attribution(report) = row.report else {
+            panic!("expected attribution");
+        };
+        if row.project == "caller" {
+            assert_eq!(report.bash, full.bash);
+            assert_eq!(report.bash[0].initial_tokens, 1000.0);
+            assert!(report.attributed_total > 0.0);
+        } else {
+            assert!(report.bash.is_empty());
+            assert_eq!(report.attributed_total, 0.0);
+        }
+        assert!(report.unattributed_total >= 0.0);
+        assert_eq!(
+            report.grand_total,
+            report.attributed_total + report.unattributed_total
+        );
+        grand += report.grand_total;
+        billed += row.total_cost.unwrap();
+    }
+    assert!((grand - full.grand_total).abs() < 1e-9);
+    assert!((billed - full.grand_total).abs() < 1e-9);
 }
 
 #[test]

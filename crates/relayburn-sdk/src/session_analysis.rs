@@ -95,7 +95,7 @@ pub struct AnalysisSettings {
 /// analyzer over it.
 pub fn analyze_session(opts: AnalyzeSessionOptions) -> Result<SessionAnalysis> {
     let loaded = load_session(&opts.session, &opts.store)?;
-    let mut analysis = analyze_evidence(
+    let mut analysis = analyze_with_billing(
         &loaded.evidence,
         &AnalysisSettings {
             pricing_path: opts.pricing_path,
@@ -103,6 +103,7 @@ pub fn analyze_session(opts: AnalyzeSessionOptions) -> Result<SessionAnalysis> {
             roots: loaded.roots.clone(),
             delegated_children: loaded.children,
         },
+        &loaded.billing,
     )?;
     if let SessionLocator::Path { path, .. } = &opts.session {
         analysis.session.transcript_path = Some(path.to_string_lossy().into_owned());
@@ -116,10 +117,18 @@ pub fn analyze_evidence(
     evidence: &SessionEvidence,
     settings: &AnalysisSettings,
 ) -> Result<SessionAnalysis> {
+    analyze_with_billing(evidence, settings, &Billing::now())
+}
+
+fn analyze_with_billing(
+    evidence: &SessionEvidence,
+    settings: &AnalysisSettings,
+    billing: &Billing,
+) -> Result<SessionAnalysis> {
     let harness = harness_of(evidence.session.source)
         .ok_or_else(|| anyhow!("unsupported session source {}", evidence.session.source))?;
     let children = &settings.delegated_children;
-    let records = records_with_children(evidence, children, &Billing::now());
+    let records = records_with_children(evidence, children, billing);
     let pricing = load_pricing(settings.pricing_path.as_deref());
     let inputs = Inputs {
         harness,
@@ -248,11 +257,13 @@ struct EnvironmentInputs {
 fn environment(inputs: &Inputs<'_>) -> (EnvironmentInputs, Vec<SkippedCheck>) {
     let project = inputs.project_dir().ok();
     let mut settings: Vec<LoadedClaudeSettings> = Vec::new();
-    if let Some(roots) = inputs.roots {
-        settings.extend(load_claude_settings(roots.claude.join("settings.json")));
-    }
-    if let Some(dir) = project {
-        settings.extend(load_claude_settings(project_claude_settings_path(dir)));
+    if inputs.harness == Harness::ClaudeCode {
+        if let Some(roots) = inputs.roots {
+            settings.extend(load_claude_settings(roots.claude.join("settings.json")));
+        }
+        if let Some(dir) = project {
+            settings.extend(load_claude_settings(project_claude_settings_path(dir)));
+        }
     }
     let mut skipped = Vec::new();
     let ghost_surface = match inputs.roots {

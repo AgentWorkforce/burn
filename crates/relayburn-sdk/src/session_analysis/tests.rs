@@ -353,6 +353,76 @@ fn unpriced_install() -> (tempfile::TempDir, PathBuf) {
 }
 
 #[test]
+fn installed_claude_settings_and_agents_only_affect_claude_sessions() {
+    let (home, _) = unpriced_install();
+    let home = home.path();
+    let project = home.join("project");
+    std::fs::create_dir_all(project.join(".claude")).unwrap();
+    for root in [home, project.as_path()] {
+        std::fs::write(
+            root.join(".claude/settings.json"),
+            r#"{"env":{"BASH_MAX_OUTPUT_LENGTH":"100000"}}"#,
+        )
+        .unwrap();
+    }
+    let cursor = home.join(".cursor/projects/tmp-project/agent-transcripts/cursor-1");
+    let grok = home.join(".grok/sessions/%2Ftmp%2Fproject/grok-1");
+    std::fs::create_dir_all(&cursor).unwrap();
+    std::fs::create_dir_all(&grok).unwrap();
+    let output = "x".repeat(100_000);
+    std::fs::write(
+        cursor.join("cursor-1.jsonl"),
+        r#"{"role":"user","message":{"content":"check files"}}
+{"role":"assistant","message":{"model":"gpt-5","content":[{"type":"tool_use","id":"c","name":"run_terminal_cmd","input":{"command":"git status"}}]}}
+{"role":"user","message":{"content":[{"type":"tool_result","tool_use_id":"c","content":"OUTPUT"}]}}
+{"role":"assistant","message":{"content":"done"}}"#.replace("OUTPUT", &output),
+    ).unwrap();
+    std::fs::write(
+        grok.join("summary.json"),
+        r#"{"info":{"id":"grok-1","cwd":"/tmp/project"},"current_model_id":"grok-4.5","created_at":"2026-09-20T10:00:00.000Z","updated_at":"2026-09-20T10:00:04.000Z"}"#,
+    ).unwrap();
+    std::fs::write(
+        grok.join("chat_history.jsonl"),
+        r#"{"type":"user","content":"<user_query>check files</user_query>"}
+{"type":"assistant","content":"","model_id":"grok-4.5","tool_calls":[{"id":"g","name":"Shell","arguments":{"command":"git status"}}]}
+{"type":"tool_result","tool_use_id":"g","content":"OUTPUT"}
+{"type":"assistant","model_id":"grok-4.5","content":"done"}"#.replace("OUTPUT", &output),
+    ).unwrap();
+    let analyze_id = |harness, id: &str| {
+        let mut options = AnalyzeSessionOptions::new(SessionLocator::Id {
+            harness,
+            session_id: id.into(),
+        });
+        options.store.home = Some(home.to_path_buf());
+        options.project_dir = Some(project.clone());
+        analyze_session(options).unwrap()
+    };
+    let claude = analyze_id(Harness::ClaudeCode, "retry-session");
+    finding(&claude, "ghost-agent");
+    assert!(finding(&claude, "tool-output-bloat")
+        .title
+        .contains("BASH_MAX_OUTPUT_LENGTH"));
+    for (harness, id) in [(Harness::Cursor, "cursor-1"), (Harness::Grok, "grok-1")] {
+        let report = analyze_id(harness, id);
+        assert!(
+            !report.findings.iter().any(|f| f.code.starts_with("ghost-")),
+            "{harness}"
+        );
+        let bloat: Vec<_> = report
+            .findings
+            .iter()
+            .filter(|f| f.code == "tool-output-bloat")
+            .collect();
+        assert_eq!(bloat.len(), 1, "{harness}: {bloat:?}");
+        assert!(
+            !bloat[0].title.contains("BASH_MAX_OUTPUT_LENGTH"),
+            "{harness}"
+        );
+        assert_eq!(bloat[0].evidence.tools, ["Bash"]);
+    }
+}
+
+#[test]
 fn unpriced_sessions_explain_costs_as_unknown_and_rank_by_tokens() {
     let (_home, transcript) = unpriced_install();
     let analysis = by_path(Harness::ClaudeCode, transcript);

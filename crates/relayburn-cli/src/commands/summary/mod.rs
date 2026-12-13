@@ -614,6 +614,12 @@ mod tests {
     fn bucket_cost_marks_unpriced_turns() {
         assert_eq!(format_bucket_cost(&sample_bucket(4, 0, 1.25)), "$1.25");
         assert_eq!(format_bucket_cost(&sample_bucket(3, 3, 0.0)), "unpriced");
+        assert_eq!(format_bucket_cost(&sample_bucket(0, 1, 0.0)), "unpriced");
+        assert_eq!(
+            format_bucket_cost(&sample_bucket(1, 1, 1.25)),
+            "$1.25 (1 unpriced)"
+        );
+        assert_eq!(format_bucket_cost(&sample_bucket(0, 0, 0.0)), "$0.00");
         assert_eq!(
             format_bucket_cost(&sample_bucket(5, 2, 1.25)),
             "$1.25 (2 unpriced)"

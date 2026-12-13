@@ -50,11 +50,11 @@ pub(super) fn count(per: CountUnit, turns: &mut [EnrichedTurn]) -> u64 {
     per.apply(turns.iter_mut().map(|t| &mut t.turn));
     let total = turns.iter().map(|t| t.turn.request_count()).sum();
     for outcome in outcomes {
-        let Some(first) = outcome.first else {
-            continue;
-        };
-        let representative = &mut turns[first].turn;
-        representative.request_count = Some(1);
+        // A task with no measured requests can still have a recorded
+        // outcome. Keep the outcome without inventing a request.
+        let index = outcome.first.unwrap_or(outcome.first_seen);
+        let representative = &mut turns[index].turn;
+        representative.request_count = Some(u64::from(outcome.first.is_some()));
         representative.has_edits = Some(outcome.edits);
         representative.retries = Some(outcome.retries);
     }
@@ -63,6 +63,7 @@ pub(super) fn count(per: CountUnit, turns: &mut [EnrichedTurn]) -> u64 {
 
 #[derive(Default)]
 struct ModelTask {
+    first_seen: usize,
     first: Option<usize>,
     edits: bool,
     retries: u64,
@@ -71,6 +72,7 @@ struct ModelTask {
 fn model_tasks(turns: &mut [EnrichedTurn]) -> Vec<ModelTask> {
     let mut groups = HashMap::<_, ModelTask>::new();
     let mut trackers = HashMap::<_, RetryTracker>::new();
+    let mut active = std::collections::HashSet::new();
     for (index, row) in turns.iter_mut().enumerate() {
         let t = &mut row.turn;
         if t.source != SourceKind::Codex {
@@ -80,8 +82,12 @@ fn model_tasks(turns: &mut [EnrichedTurn]) -> Vec<ModelTask> {
         // the whole task in ledger order and credit the model that re-edits.
         let task = (t.session_id.as_str(), task_id(&t.message_id));
         let retries = trackers.entry(task).or_default().count(&t.tool_calls);
-        let outcome = groups.entry((task, &t.model)).or_default();
+        let outcome = groups.entry((task, &t.model)).or_insert_with(|| ModelTask {
+            first_seen: index,
+            ..Default::default()
+        });
         if t.request_count() > 0 {
+            active.insert(task);
             outcome.first.get_or_insert(index);
         }
         if t.has_edits.take() == Some(true) {
@@ -92,5 +98,12 @@ fn model_tasks(turns: &mut [EnrichedTurn]) -> Vec<ModelTask> {
                 .saturating_add(retries.max(t.retries.unwrap_or_default()));
         }
     }
-    groups.into_values().collect()
+    // For a resumed task keep the outcomes of participating models.
+    // A purely tool-only task has no such model to represent it.
+    groups
+        .into_iter()
+        .filter_map(|((task, _), outcome)| {
+            (outcome.first.is_some() || !active.contains(&task)).then_some(outcome)
+        })
+        .collect()
 }

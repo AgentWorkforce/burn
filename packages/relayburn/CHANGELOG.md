@@ -9,7 +9,7 @@ All notable changes to `relayburn`.
 - Summaries and session totals count reasoning tokens once when the harness includes them in output.
 - `burn summary` accepts `--group-by project` and `--group-by harness`, including with `--bucket`.
 - `burn hotspots --group-by project` separates attribution and findings by project.
-- Use `--per turn` in `burn summary` and `burn compare` to count Codex tasks. The default counts individual model requests.
+- Use `--per turn` in `burn summary` and `burn compare` to count Codex tasks. The default counts individual model requests. Tool-only segments retain edit outcomes without adding a request. Each bucket flags missing prices even when the task started earlier.
 - Reports identify explicit OpenRouter, Together, Replicate and Groq routes and can use the underlying model rate when a router rate is unavailable.
 - `burn search --snippet` preserves literal tags in the original text.
 - `burn mcp-server` keeps startup and transport errors on stderr even with `--json`, so clients receive only JSON-RPC messages on stdout.

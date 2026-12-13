@@ -294,8 +294,34 @@ mod tests {
         );
         assert_eq!(
             files[10].applies_to,
-            vec![SourceKind::Codex, SourceKind::Opencode]
+            vec![SourceKind::Codex, SourceKind::Opencode, SourceKind::Grok]
         );
+    }
+
+    #[test]
+    fn grok_reads_the_project_chain_and_cursor_only_the_root() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let root = home.join("repo");
+        let sub = root.join("packages");
+        let cwd = sub.join("api");
+        mark_git_root(&root);
+        for dir in [home, &root, &sub, &cwd] {
+            write_fixture(&dir.join("AGENTS.md"), "build instructions");
+        }
+        let files = discover_fixture(home, &cwd);
+        let paths = |source| {
+            files
+                .iter()
+                .filter(|f| f.applies_to.contains(&source))
+                .map(|f| Path::new(&f.path))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            paths(SourceKind::Grok),
+            [&root, &sub, &cwd].map(|p| p.join("AGENTS.md"))
+        );
+        assert_eq!(paths(SourceKind::Cursor), [root.join("AGENTS.md")]);
     }
 
     #[test]
@@ -468,12 +494,12 @@ mod tests {
         let parsed = load_overhead_file((*codex).clone()).unwrap();
         assert_eq!(parsed.parsed.bytes, 8);
 
-        let opencode = cwd_files
+        let uncapped = cwd_files
             .iter()
-            .find(|f| f.applies_to == vec![SourceKind::Opencode])
+            .find(|f| f.applies_to == vec![SourceKind::Opencode, SourceKind::Grok])
             .unwrap();
-        assert_eq!(opencode.content_bytes, "12345678ignored-tail".len());
-        let parsed = load_overhead_file((*opencode).clone()).unwrap();
+        assert_eq!(uncapped.content_bytes, "12345678ignored-tail".len());
+        let parsed = load_overhead_file((*uncapped).clone()).unwrap();
         assert_eq!(parsed.parsed.bytes, "12345678ignored-tail".len() as u64);
     }
 
@@ -537,7 +563,10 @@ mod tests {
             .collect();
         assert_eq!(sub_agents.len(), 2, "{files:?}");
         assert_eq!(sub_agents[0].applies_to, vec![SourceKind::Codex]);
-        assert_eq!(sub_agents[1].applies_to, vec![SourceKind::Opencode]);
+        assert_eq!(
+            sub_agents[1].applies_to,
+            vec![SourceKind::Opencode, SourceKind::Grok]
+        );
         let user = files
             .iter()
             .find(|f| f.path == shared.to_string_lossy())

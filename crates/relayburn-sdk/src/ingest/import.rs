@@ -142,6 +142,9 @@ fn import_one(
         return unchanged;
     }
     let billing = Billing {
+        grok_covered: Billing::grok_coverage(&evidence, || {
+            store.hydrate(&reference, Default::default()).ok()
+        }),
         now_ms: ctx.now_ms,
         billed: ledger.turn_message_ids(kind, &evidence.session.session_id)?,
     };

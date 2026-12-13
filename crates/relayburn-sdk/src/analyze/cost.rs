@@ -281,23 +281,23 @@ fn pricing_model_alias(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Count model requests ([`TurnRecord::request_count`], the unit of summary
-/// `turnCount`) whose cost is unknown because their model has no pricing
-/// entry, and collect the distinct model names, first-seen order. Used by
-/// summary surfaces to make pricing gaps visible instead of silently folding
-/// them in at $0.
+/// Count unpriced requests and list their distinct models in first-seen order.
 pub fn tally_unpriced(turns: &[TurnRecord], pricing: &PricingTable) -> (u64, Vec<String>) {
-    let mut count = 0u64;
-    let mut models: Vec<String> = Vec::new();
-    for t in turns {
-        if cost_for_turn(t, pricing).is_none() {
-            count += t.request_count();
-            if !models.iter().any(|m| m == &t.model) {
-                models.push(t.model.clone());
-            }
-        }
+    tally_unpriced_by(turns, pricing, TurnRecord::request_count)
+}
+
+pub(crate) fn tally_unpriced_by<'a>(
+    turns: &'a [TurnRecord],
+    pricing: &PricingTable,
+    mut weight: impl FnMut(&'a TurnRecord) -> u64,
+) -> (u64, Vec<String>) {
+    let mut count = 0;
+    let mut models = indexmap::IndexSet::new();
+    for t in turns.iter().filter(|t| cost_for_turn(t, pricing).is_none()) {
+        count += weight(t);
+        models.insert(t.model.as_str());
     }
-    (count, models)
+    (count, models.into_iter().map(str::to_owned).collect())
 }
 
 pub(crate) fn sum_costs<I, B>(costs: I) -> CostBreakdown

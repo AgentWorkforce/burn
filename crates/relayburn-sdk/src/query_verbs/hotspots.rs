@@ -2,6 +2,7 @@ use super::*;
 
 mod compute;
 mod finding_kinds;
+mod projects;
 pub(crate) use compute::{
     detect_hotspots, hotspots_attribution, HotspotDetections, HotspotEnvironment,
     HotspotSideRecords, SessionDetail,
@@ -219,6 +220,11 @@ impl LedgerHandle {
         }
         let pricing = load_pricing_for_ledger(self);
         if opts.group_by == Some(HotspotsGroupBy::Project) {
+            let mut charges = if opts.patterns.as_ref().is_none_or(Vec::is_empty) {
+                projects::shared_session_charges(self, &turns, &q, &pricing)?
+            } else {
+                HashMap::new()
+            };
             let mut groups = BTreeMap::<String, Vec<TurnRecord>>::new();
             for turn in turns {
                 groups
@@ -232,14 +238,9 @@ impl LedgerHandle {
                     .iter()
                     .map(|t| cost_for_turn(t, &pricing).map(|c| c.total))
                     .sum();
-                rows.push(HotspotsProject {
-                    project,
-                    total_tokens: group
-                        .iter()
-                        .map(crate::session_metrics::turn_total_tokens)
-                        .sum(),
-                    total_cost,
-                    report: self.hotspots_slice(
+                let report = match charges.remove(&project) {
+                    Some(result) => compute::attribution_report(&group, None, || result),
+                    None => self.hotspots_slice(
                         &group,
                         &q,
                         &pricing,
@@ -247,6 +248,15 @@ impl LedgerHandle {
                         opts.group_by,
                         opts.patterns.clone(),
                     )?,
+                };
+                rows.push(HotspotsProject {
+                    project,
+                    total_tokens: group
+                        .iter()
+                        .map(crate::session_metrics::turn_total_tokens)
+                        .sum(),
+                    total_cost,
+                    report,
                 });
             }
             rows.sort_by_key(|r| std::cmp::Reverse(r.total_tokens));

@@ -550,9 +550,7 @@ impl LedgerHandle {
             agent_session_ids.as_ref(),
             provider_filter.as_ref(),
         );
-        let mut turns = summary_turns_from_enriched(&enriched);
-        opts.per.apply(turns.iter_mut());
-
+        let turns = summary_turns_from_enriched(&enriched);
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.ts)?;
         let Some((buckets, per_bucket)) = partitioned else {
             return Ok(SummaryTimeseries {
@@ -561,11 +559,11 @@ impl LedgerHandle {
             });
         };
 
-        let out = per_bucket
-            .into_iter()
+        let out = opts
+            .per
+            .apply_buckets(per_bucket, &pricing)
             .enumerate()
-            .map(|(i, bturns)| {
-                let (unpriced_turns, _) = tally_unpriced(&bturns, &pricing);
+            .map(|(i, (bturns, unpriced_turns))| {
                 let rows = rows_for_axis(&bturns, &pricing, group_by)?;
                 let total_cost = sum_costs(rows.iter().map(|r| &r.cost));
                 let total_tokens: u64 = bturns.iter().map(turn_total_tokens).sum();

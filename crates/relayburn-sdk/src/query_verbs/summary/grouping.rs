@@ -25,7 +25,41 @@ impl std::str::FromStr for CountUnit {
     }
 }
 
+fn task_id(message: &str) -> &str {
+    crate::source::codex_segment(message).map_or(message, |(id, _)| id)
+}
+
 impl CountUnit {
+    /// Count each task with unpriced spend once in this slice, even if its
+    /// first request was priced or belongs to an earlier time bucket.
+    fn unpriced(self, turns: &[TurnRecord], pricing: &PricingTable) -> (u64, Vec<String>) {
+        let mut seen = HashSet::new();
+        crate::analyze::cost::tally_unpriced_by(turns, pricing, |t| {
+            if self != Self::Turn || t.source != SourceKind::Codex {
+                return t.request_count();
+            }
+            u64::from(
+                t.request_count() > 0
+                    && seen.insert((t.session_id.as_str(), task_id(&t.message_id))),
+            )
+        })
+    }
+
+    /// Pricing gaps belong to each affected bucket. Count task starts across
+    /// the whole window only after measuring each bucket's gaps.
+    pub(super) fn apply_buckets(
+        self,
+        mut buckets: Vec<Vec<TurnRecord>>,
+        pricing: &PricingTable,
+    ) -> impl Iterator<Item = (Vec<TurnRecord>, u64)> {
+        let unpriced: Vec<_> = buckets
+            .iter()
+            .map(|turns| self.unpriced(turns, pricing).0)
+            .collect();
+        self.apply(buckets.iter_mut().flatten());
+        buckets.into_iter().zip(unpriced)
+    }
+
     /// Project the denominator onto query-local records. A Copilot shutdown
     /// is still a settlement row, never a separate model call or task.
     pub(crate) fn apply<'a>(self, turns: impl Iterator<Item = &'a mut TurnRecord>) {
@@ -35,8 +69,7 @@ impl CountUnit {
             // with zero requests cannot claim it from a later segment.
             let mut seen = HashSet::new();
             for t in turns.filter(|t| t.source == SourceKind::Codex && t.request_count() > 0) {
-                let task = crate::source::codex_segment(&t.message_id)
-                    .map_or(t.message_id.as_str(), |(id, _)| id);
+                let task = task_id(&t.message_id);
                 t.request_count = Some(u64::from(seen.insert((t.session_id.as_str(), task))));
             }
         }
@@ -118,6 +151,7 @@ pub(super) fn grouped_report(
     pricing: &PricingTable,
 ) -> Result<SummaryReport> {
     let requests = TurnRecord::total_requests(&turns);
+    let (unpriced_turns, unpriced_models) = opts.per.unpriced(&turns, pricing);
     opts.per.apply(turns.iter_mut());
     let (group_by, tag_values, rows) = grouped_rows(enriched, &turns, pricing, &opts)?;
     let total_cost = sum_costs(rows.iter().map(|r| &r.cost));
@@ -131,7 +165,6 @@ pub(super) fn grouped_report(
     };
     let stop_reasons = StopReasonCounts::from_turns(&turns);
     let subagents = crate::source::summary_subagent_counts(&turns, ledger);
-    let (unpriced_turns, unpriced_models) = tally_unpriced(&turns, pricing);
     Ok(SummaryReport::Grouped(SummaryGroupedReport {
         group_by,
         tag_key: opts.group_by_tag,

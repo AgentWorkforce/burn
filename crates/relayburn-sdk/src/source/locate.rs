@@ -55,6 +55,7 @@ pub struct HistoryStoreOptions {
 /// One session's evidence plus where it was read from.
 pub(crate) struct LoadedSession {
     pub evidence: SessionEvidence,
+    pub billing: super::Billing,
     /// Evidence of the Claude subagents the session delegated work to,
     /// nested ones included; see [`super::delegated`].
     pub children: Vec<SessionEvidence>,
@@ -119,7 +120,7 @@ fn load_by_id(
 ) -> Result<LoadedSession> {
     let store = open_store(opts)?;
     let reference = SessionRef::id(source_of(harness), session_id);
-    hydrate_catalogued(&store, &reference).map_err(|error| {
+    let hydration = hydrate_catalogued(&store, &reference).map_err(|error| {
         anyhow!(
             "{harness} session {session_id} is not in the relayhistory store {} or under {}: {error}",
             store.db_path().display(),
@@ -128,6 +129,10 @@ fn load_by_id(
     })?;
     let evidence = read_evidence(&store, &reference)?;
     Ok(LoadedSession {
+        billing: super::Billing {
+            grok_covered: super::Billing::grok_coverage(&evidence, || hydration),
+            ..super::Billing::now()
+        },
         children: delegated_children(&store, &evidence)?,
         evidence,
         roots: Some(store.roots().clone()),
@@ -139,21 +144,25 @@ fn load_by_id(
 /// never catalogued it. Discovery leaves Codex subagent threads out of the
 /// catalog, so a Codex id discovery does not find is captured by a sweep of
 /// the Codex roots, which reads every thread in full.
-fn hydrate_catalogued(store: &SessionStore, reference: &SessionRef) -> Result<()> {
+fn hydrate_catalogued(
+    store: &SessionStore,
+    reference: &SessionRef,
+) -> Result<Option<ai_hist::HydrateReport>> {
     let hydrate = || store.hydrate(reference, HydrateOptions::default());
-    let status = match hydrate() {
+    let report = match hydrate() {
         Err(ai_hist::Error::SessionNotFound(_)) => {
             discover(store, reference.source())?;
             match hydrate() {
                 Err(ai_hist::Error::SessionNotFound(_)) if reference.source() == Source::Codex => {
-                    return sweep_codex(store, reference);
+                    return sweep_codex(store, reference).map(|()| None);
                 }
-                other => other?.status,
+                other => other?,
             }
         }
-        other => other?.status,
+        other => other?,
     };
-    check_hydrated(status)
+    check_hydrated(report.status)?;
+    Ok(Some(report))
 }
 
 fn sweep_codex(store: &SessionStore, reference: &SessionRef) -> Result<()> {
@@ -210,6 +219,7 @@ fn load_by_path(harness: Harness, path: &std::path::Path) -> Result<LoadedSessio
         .map_err(|error| anyhow!("read {harness} session from {}: {error:#}", path.display()))?;
     let evidence = read_evidence(&store, &reference)?;
     Ok(LoadedSession {
+        billing: super::Billing::now(),
         children: delegated_children(&store, &evidence)?,
         evidence,
         roots: staged.install_roots(),
