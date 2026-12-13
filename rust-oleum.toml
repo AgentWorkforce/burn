@@ -47,7 +47,7 @@ rust_roots = [
 ]
 
 [baseline]
-coverage_min_pct = 91.4
+coverage_min_pct = 91.5
 
 [baseline.file_loc]
 "crates/relayburn-cli/src/commands/compare.rs" = 684
@@ -106,7 +106,6 @@ coverage_min_pct = 91.4
 "crates/relayburn-cli/src/commands/compare.rs::run_inner" = 1209.7
 "crates/relayburn-cli/src/commands/flow.rs::run_inner" = 110.1
 "crates/relayburn-cli/src/commands/flow.rs::write_atomic" = 30.1
-"crates/relayburn-cli/src/commands/hotspots/findings.rs::emit_findings_grouped" = 42.1
 "crates/relayburn-cli/src/commands/ingest.rs::run_hook" = 31.2
 "crates/relayburn-cli/src/commands/state.rs::print_reset_report" = 31.3
 "crates/relayburn-cli/src/commands/state.rs::run_fingerprint" = 110.1

@@ -469,6 +469,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn relationship_mode_only_drills_down_for_subagent() {
+        use clap::Parser;
+
+        for (flag, subagent) in [
+            ("--by-relationship", false),
+            ("--by-relationship=subagent", true),
+        ] {
+            let cli = crate::cli::Args::try_parse_from(["burn", "summary", flag]).unwrap();
+            let crate::cli::Command::Summary(args) = cli.command else {
+                panic!("expected summary");
+            };
+            assert_eq!(
+                summary_mode(&args, None),
+                SummaryReportMode::ByRelationship { subagent }
+            );
+        }
+    }
+
+    #[test]
     fn parse_provider_filter_trims_and_lowercases_csv() {
         let got = parse_provider_filter(Some(" Anthropic,OPENAI ,,"))
             .unwrap()
@@ -687,6 +706,37 @@ mod tests {
             json!({"paired": 2, "orphan": 1, "total": 3}),
             "non-empty subagent counts must surface `paired`/`orphan`/`total`"
         );
+    }
+
+    #[test]
+    fn grouped_table_flags_each_partial_field_independently() {
+        use relayburn_sdk::CoverageField::{CacheCreate, CacheRead, Input, Output, Reasoning};
+
+        let fields = [Input, Output, Reasoning, CacheRead, CacheCreate];
+        let mut report = empty_grouped_report();
+        let mut coverage = relayburn_sdk::RowCoverage::default();
+        for field in fields {
+            coverage.field_mut(field).known = 2;
+        }
+        report.rows.push(UsageCostAggregateRow {
+            label: "test".into(),
+            turns: 2,
+            total_tokens: 0,
+            usage: relayburn_sdk::Usage::default(),
+            cost: report.total_cost.clone(),
+            coverage: coverage.clone(),
+        });
+        assert!(!grouped_table(&report).1);
+        for field in fields {
+            report.rows[0].coverage = coverage.clone();
+            *report.rows[0].coverage.field_mut(field) = relayburn_sdk::FieldCoverage {
+                known: 1,
+                missing: 1,
+            };
+            let (table, any_partial) = grouped_table(&report);
+            assert!(any_partial, "{field:?}");
+            assert_eq!(table.matches('*').count(), 1, "{field:?}");
+        }
     }
 
     #[test]
