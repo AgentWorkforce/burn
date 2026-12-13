@@ -1,7 +1,8 @@
-# @relayburn/sdk (2.x)
+# @relayburn/sdk
 
 ## [Unreleased]
 
+- Added runnable examples for reporting costs by model and measuring one transcript without a ledger.
 - `summary()` now reports `unpricedTurns`, names any `unpricedModels` and includes all nine stop-reason counts.
 - CommonJS users can call `priceUsage()` and `writeStamp()` through the same SDK implementation as ES module users.
 - `compare()` rejects fractional, negative and out-of-range `minSample` values before conversion to an unsigned 32-bit integer.

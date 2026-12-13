@@ -1,64 +1,98 @@
-![relayburn](../burn-readme-banner.png)
+# Burn guide
 
-Understand how you're spending tokens in agent CLIs. Burn reads Claude Code,
-Codex, OpenCode, GitHub Copilot CLI, Cursor and Grok CLI sessions through
-[relayhistory](https://github.com/AgentWorkforce/relayhistory) into a local
-ledger, then shows cost by model, provider, tool, file, workflow, agent,
-session, and overhead file. Subagent spend is billed to the session that
-spawned it.
+[First report](#quick-start) · [Versions](#versions) · [CLI](#commands)
+· [SDKs](#packages) · [MCP](#burn-mcp-server) · [Storage](#local-data)
+· [Troubleshooting](#troubleshooting) · [Development](#development)
 
-## Quick Start
+## Quick start
 
-```bash
-npm i -g relayburn
-burn summary
+Run these commands where your coding agent saves sessions. The npm packages
+require Node.js 22+ on macOS or glibc Linux (arm64 or x64).
+
+```sh
+npm install -g relayburn
+burn summary --ingest
+burn hotspots --findings
 ```
 
-The first run creates the relayhistory session store
-(`~/.local/share/ai-hist/ai-history.db`, or `$AI_HIST_DB`) and syncs every
-session on the machine into it; later runs pick up only what changed. The
-`ai-hist` CLI is not required. Burn's own ledger lives under
-`~/.agentworkforce/burn/`; set `RELAYBURN_HOME` to use a different location.
-Upgrading from 4.x: see [docs/migrating-to-5.md](migrating-to-5.md).
+1. `summary --ingest` imports saved sessions into Burn’s local SQLite
+   database (the **ledger**) and shows usage and estimated cost by model.
+2. `hotspots --findings` checks the imported data for patterns such as
+   retry loops and oversized tool output. For a cost breakdown even when
+   there are no findings, run `burn hotspots`.
 
+Reports read the last import by default. Use `burn ingest` to refresh once,
+or leave `burn ingest --watch` running in a separate terminal. Both
+`summary` and `hotspots` accept `--ingest` for a one-time refresh.
+
+## Versions
+
+The command reference below follows `main`. Run `burn --version` and
+`burn <command> --help` to check your installation.
+
+| Version | Install or build | What you can read |
+| --- | --- | --- |
+| Stable 4.1 | `npm install -g relayburn` | Claude Code, Codex, and OpenCode’s JSON storage tree |
+| Preview 5.0.0-next.0 | `npm install -g relayburn@next` | Also OpenCode SQLite, GitHub Copilot CLI, archived Codex threads, and Claude Code subagents. Adds `analyze` and `search`. |
+| This checkout | `cargo build --locked -p relayburn-cli` | Also Cursor and Grok CLI. Adds `summary --group-by project`, `--group-by harness`, project hotspots, and `--per turn`. |
+
+From the repository root, run `./target/debug/burn summary --ingest` to
+try the checkout without replacing your installed CLI. The checkout and
+the preview can report the same version number. Use [a separate data
+directory](#local-data) if you want to keep their imports separate.
+
+Burn 5 imports sessions through
+[relayhistory](https://github.com/AgentWorkforce/relayhistory). The first
+sync can take several minutes on a large history. You don’t need the
+`ai-hist` CLI. [Upgrading from 4.x](migrating-to-5.md) explains why
+totals can change.
+
+## Troubleshooting
+
+| Symptom | Check |
+| --- | --- |
+| Empty report | Run `burn summary --ingest` without filters. Check that the agent saved a session in a [supported format](#versions) under the same user account. |
+| Old or missing sessions | Run `burn state status`. Check that ingest and reporting use the same `RELAYBURN_HOME` and verify the [session paths](#local-data). |
+| Unknown option or command | Compare `burn --version` and `burn <command> --help` with the [version table](#versions). |
+| Missing binary or native binding | Check your OS and CPU, then reinstall the package with npm optional dependencies enabled. Windows and musl Linux have no prebuilt packages. |
+| Missing cost | Check [pricing](#pricing). A session can have token counts without a known model rate. |
 
 ## Commands
 
 | Command | Use it to |
 |---|---|
-| [`burn analyze`](#burn-analyze) | Diagnose one session's token spend, with explained findings, without a ledger. |
-| [`burn measure`](#burn-measure) | Turn one explicit session source into Cloud-ready token and cost metrics. |
+| [`burn analyze`](#burn-analyze) | Get suggested fixes for one session by ID or file (5.x). |
+| [`burn measure`](#burn-measure) | Measure tokens and cost for a single file without importing history. |
 | [`burn summary`](#burn-summary) | See total usage and cost by model or provider. |
-| [`burn search`](#burn-search) | Search ingested session content with SQLite FTS5. |
+| [`burn search`](#burn-search) | Find prompts, responses, and tool output by keyword (5.x). |
 | [`burn hotspots`](#burn-hotspots) | Find expensive files, commands, and subagents. |
-| [`burn overhead`](#burn-overhead) | Attribute cached prompt cost to `CLAUDE.md`, `.claude/CLAUDE.md`, and `AGENTS.md`. |
-| [`burn compare`](#burn-compare) | Compare observed model performance by activity: cost per turn, one-shot rate, and sample size. |
+| [`burn overhead`](#burn-overhead) | Estimate the cost of project and user instructions. |
+| [`burn compare`](#burn-compare) | Compare observed model cost and outcomes by activity. |
 | [`burn state`](#burn-state) | Inspect, fingerprint, rebuild, prune, or reset local ledger state. |
-| [`burn sessions`](#burn-sessions) | Find recent session IDs for drill-down queries. |
+| [`burn sessions list`](#burn-sessions) | Find a session ID for a detailed report. |
 | [`burn flow`](#burn-flow) | Render a session's inference and subagent flow as Mermaid, SVG, or JSON. |
-| [`burn stamps`](#burn-stamps) | Export enrichment stamps as JSONL. |
+| [`burn stamps export`](#burn-stamps) | Export enrichment stamps as JSONL. |
 | [`burn ingest`](#burn-ingest) | Sync session history and append new turns, once, live, or from a hook. |
 | [`burn mcp-server`](#burn-mcp-server) | Expose read-only cost queries to an agent through stdio MCP. |
 | [`burn update`](#burn-update) | Check for releases, install an update, or configure automatic checks. |
 
-Every command accepts `--json` for machine-readable output and `--no-color`
-to disable ANSI styling. Ledger-backed commands also accept `--ledger-path
-<path>`; `burn analyze` and `burn measure` intentionally ignore ledger
-configuration.
+Use `--json` for machine-readable reports and `--no-color` for plain text.
+`--ledger-path <dir>` points ledger commands at a different Burn directory.
+`analyze` and `measure` read the selected session directly.
 
 ## `burn summary`
 
-Use `burn summary` when you want the fast answer: how many turns ran, how many
-tokens they used, and what they cost.
+Start with `burn summary --ingest`. Then filter the imported data by
+time, project, session, or tag. The default report groups costs by model.
 
 | Option | What it does |
 |---|---|
 | `--since <range>` | Limit to a relative range like `24h`, `7d`, or `4w`, or an ISO timestamp. |
 | `--project <path>` | Limit to a project path or git-canonical project key. |
 | `--session <id>` | Limit to one session. |
-| `--workflow <id>` | Limit to turns folded under a `workflowId` enrichment stamp. |
-| `--tag k=v` | Filter by folded enrichment tag. Repeatable; all tags must match. |
-| `--group-by-tag <key>` | Group totals by a folded enrichment tag value. |
+| `--workflow <id>` | Filter by a [workflow tag](#tag-sessions). |
+| `--tag k=v` | Filter by tag. Repeat to require all listed tags. |
+| `--group-by-tag <key>` | Group by a tag value. |
 | `--group-by <project\|harness>` | Group by canonical project key (falling back to the path) or by harness. Both support time buckets. |
 | `--per <request\|turn>` | Count each Codex model request by default, or count an entire task once in grouped summaries. |
 | `--by-provider` | Group totals by provider instead of model. |
@@ -70,8 +104,8 @@ tokens they used, and what they cost.
 | `--provider <csv>` | Limit results to effective providers. |
 | `--quality` | Append one-shot and completion-outcome metrics. |
 | `--bucket <duration>` | Emit fixed-width time buckets across the `--since` window. |
-| `--ingest` | Run one ingest sweep before querying. |
-| `--no-archive` | Accepted for CLI parity; it is a no-op because the Rust SDK is SQLite-native. |
+| `--ingest` | Import new sessions before querying. |
+| `--no-archive` | Compatibility flag. Has no effect. |
 | `--json` | Emit machine-readable output. |
 
 | Example | Result |
@@ -87,7 +121,7 @@ tokens they used, and what they cost.
 | `burn summary --group-by project --per turn` | Group spend and task counts by project across harnesses. |
 | `burn summary --group-by harness --since 7d --bucket 1d` | Daily usage and cost by harness. |
 
-In grouped summary JSON, `requests` counts model calls and `turnRecords`
+On `main`, in grouped summary JSON, `requests` counts model calls and `turnRecords`
 counts stored turns. A Codex task can make several requests. Use `--per turn`
 to count each task once in CLI `turns` (SDK `turnCount`) and the row totals. The `totalTokens`
 and cost totals stay the same. The `costPerRequest` field always uses the
@@ -95,9 +129,8 @@ request count and is null when pricing is incomplete or there are no requests.
 If an idle Codex task resumes, its first segment in the selected window counts
 as a task. Each segment keeps its spend in its own time bucket.
 
-When turns in scope recorded a reasoning effort, the grouped summary adds a
-`reasoning effort` table (turns, tokens, reasoning tokens, cost per level;
-JSON `reasoningEfforts`).
+If the agent recorded reasoning effort, a grouped summary includes turns,
+tokens, reasoning tokens, and cost per level (JSON `reasoningEfforts`).
 
 ### Provider attribution
 
@@ -116,26 +149,25 @@ To extend these rules, add a prefix and normalizer in the SDK’s
 
 ## `burn analyze`
 
-Use `burn analyze` to run every burn analyzer over one session and get back a
-diagnosis: where the tokens went and why. It needs no ledger and no ingest —
-the session is read through relayhistory, either looked up by id or read
-straight from a transcript file.
+Give Burn a transcript or a session ID. It explains where the tokens went
+and suggests changes. This command requires 5.x and works without a ledger.
+For GitHub Copilot CLI, import the journal and use `burn hotspots --session ID`.
 
 | Option | What it does |
 |---|---|
-| `<source> <session-id>` | Look the session up by id (`claude`, `codex`, `opencode`, `cursor` or `grok`), discovering that harness's sessions on demand. |
-| `--path <file>` | Analyze a session artifact instead: a Claude Code, Codex or Cursor transcript, a Grok `chat_history.jsonl`, or an OpenCode `storage/session/<scope>/<id>.json`. Nothing is persisted. |
-| `--harness <harness>` | Format of `--path`; inferred for standard paths. Use an explicit harness for renamed transcripts. |
+| `<source> <session-id>` | Find a session by ID. Use `claude-code`, `codex`, or `opencode`. The source build also accepts `cursor` and `grok`. |
+| `--path <file>` | Read a file directly. Supported formats include a Claude Code, Codex or Cursor transcript, a Grok `chat_history.jsonl`, or an OpenCode `storage/session/<scope>/<id>.json`. Nothing is persisted. |
+| `--harness <harness>` | Specify the format for renamed transcripts. Burn infers it for standard paths. |
 | `--store-db <path>` | relayhistory (ai-hist) database that resolves ids. |
 | `--home <dir>` | Provider home searched for the session, instead of `$HOME`. |
-| `--project <dir>` | Project whose instruction files to price; defaults to the session's working directory. |
+| `--project <dir>` | Project whose instructions to price. Defaults to the session’s working directory. |
 | `--pricing <models.dev.json>` | Overlay custom rates. |
 
 | Example | Result |
 |---|---|
-| `burn analyze claude <session-id>` | Report for one Claude Code session from the local relayhistory store. |
-| `burn analyze --path ./transcript.jsonl` | Report for a transcript file, e.g. one copied out of a sandbox. |
-| `burn --json analyze --path rollout-….jsonl` | The `burn.session-analysis.v1` document. |
+| `burn analyze claude-code <session-id>` | Report for one Claude Code session from the local relayhistory store. |
+| `burn analyze --harness claude-code --path ./transcript.jsonl` | Report for a transcript file, e.g. one copied out of a sandbox. |
+| `burn --json analyze --harness codex --path ./rollout.jsonl` | The `burn.session-analysis.v1` document. |
 
 The `burn.session-analysis.v1` document has one section per analysis —
 `metrics` (the `burn.session-metrics.v1` totals), `activity`, `reasoning`,
@@ -156,18 +188,14 @@ findings (1)
          fix  Stop after the first identical failure: read the error and change the arguments or approach. …
 ```
 
-`reasoning` groups the turns by the reasoning effort the harness recorded:
-per level, `turns`, `tokens`, `reasoningTokens`, `costUsd`,
-`reasoningCostUsd` (what the reasoning tokens alone cost) and the same spend
-per `activities` category, plus `changes` — the turns whose effort differs
-from the previous turn's. Codex records effort in its `turn_context`; a turn
-runs under the latest one in rollout order. Sessions whose turns record no
-effort report the section unavailable. Two findings read it:
-`high-effort-routine-work` (three or more `high`/`xhigh` turns on git, build,
-dependency, formatting, exploration, conversation or delegation work carrying
-at least a quarter of the session's spend; impact is their reasoning tokens,
-the most a lower effort could save) and `reasoning-effort-change` (where
-effort changed, with per-turn tokens and cost at each level).
+When a session records reasoning effort, `reasoning` shows tokens and
+cost by level and activity. `changes` lists the turns where effort changed.
+Codex uses the latest `turn_context` in the transcript.
+
+- `high-effort-routine-work` flags three or more `high` or `xhigh` turns
+  on routine tasks that account for at least a quarter of session spend.
+  The reasoning tokens give an upper bound on potential savings.
+- `reasoning-effort-change` shows tokens and cost at each effort level.
 
 ```text
 effort  turns  tokens  reasoning  cost
@@ -177,45 +205,18 @@ high    1      1,500   250        $0.010
 
 ### Analyzing sessions from another project
 
-The same analysis is a function call from Rust, Node, an MCP client, or a
-shell:
-
-```rust
-use relayburn_sdk::{analyze_session, AnalyzeSessionOptions, Harness, SessionLocator};
-
-let analysis = analyze_session(AnalyzeSessionOptions::new(SessionLocator::Path {
-    harness: Harness::ClaudeCode,
-    path: "/runs/42/session.jsonl".into(),
-}))?;
-for finding in &analysis.findings {
-    println!("{} {:?}: {}", finding.code, finding.impact.cost_usd, finding.suggestion);
-}
-```
-
-```js
-import { analyzeSession } from '@relayburn/sdk';
-
-const analysis = await analyzeSession({ harness: 'codex', sessionId: 'sess_123' });
-const worst = analysis.findings[0];
-```
-
-```bash
-burn --json analyze --path /runs/42/session.jsonl | jq '.findings[] | {code, suggestion}'
-```
-
-Rust embedders that already hold relayhistory evidence (`relayburn_sdk::ai_hist`,
-re-exported so the types match the ai-hist release burn builds against) call `analyze_evidence` instead. MCP clients use
-the `burn__analyzeSession` tool of `burn mcp-server`.
+In 5.x, call `analyzeSession` from [Node.js](../packages/sdk-node/README.md)
+or `analyze_session` from [Rust](#rust-sdk). If you already have
+`relayburn_sdk::ai_hist` evidence, use `analyze_evidence` to avoid
+reopening the session. MCP clients can call [`burn__analyzeSession`](#burn-mcp-server).
 
 ## `burn measure`
 
-Use `burn measure` in a sandbox or runner when the caller already knows the
-one session it wants to report. It does not scan for sessions, create a ledger,
-or run discovery. Claude Code and Codex inputs are transcript files. OpenCode
-inputs are the selected `storage/session/<scope>/<sessionId>.json` file inside
-a complete OpenCode storage tree; Burn reads only that session's
-`message/<sessionId>` and referenced `part/<messageId>` records. Missing or
-zero-turn inputs fail closed instead of reporting valid-looking zero usage.
+Use `measure` for totals from one known file, and `analyze` for explanations.
+Neither requires an import. For Claude Code and Codex, pass the transcript.
+For OpenCode, pass `storage/session/<scope>/<sessionId>.json` inside its
+storage tree. Leave its message and part files in place. A missing file
+or a session with no turns returns an error.
 
 ```bash
 burn --json measure --harness codex --input /run/session.jsonl
@@ -224,10 +225,10 @@ burn --json measure --harness codex --input /run/session.jsonl
 The versioned `burn.session-metrics.v1` document includes the session and
 harness, raw input/output/cache/reasoning token buckets, totals, and a
 per-provider/model breakdown. Costs are integer USD micros. A cost is `null`
-when any contributing turn is unpriced, so consumers such as Cloud never
-mistake unknown spend for free usage.
+when any contributing turn is unpriced. Divide a known cost by 1,000,000
+for USD.
 
-Use `--harness cursor` with an agent transcript or `--harness grok` with
+On `main`, use `--harness cursor` with an agent transcript or `--harness grok` with
 the session’s `chat_history.jsonl`. For Grok, keep `summary.json` and
 `updates.jsonl` alongside the transcript when available. A direct file read
 omits the installation-wide unified log. Use the store for full history.
@@ -237,8 +238,8 @@ Other supported values are `claude-code` (or `claude`), `codex` and
 
 ## `burn search`
 
-Use `burn search` to find text across ingested prompts, responses, and tool
-content. Queries use SQLite FTS5 syntax, including quoted phrases, `OR`, and
+In 5.x, search imported prompts, responses, and tool output. Search
+requires [stored content](#local-data). Queries use SQLite FTS5 syntax, including quoted phrases, `OR`, and
 prefix terms such as `mem*`.
 
 | Option | What it does |
@@ -249,9 +250,9 @@ prefix terms such as `mem*`.
 | `--json` | Emit the query, applied limit, truncation signal, session filter, and hits as JSON. |
 
 In JSON, `truncated: true` means the returned hit count reached `limit`, so
-more matches may exist; it does not guarantee that results were omitted.
+more matches may exist.
 
-In SDK and JSON snippets, only matches use `<b>…</b>`. Source text uses
+On `main`, in SDK and JSON snippets, only matches use `<b>…</b>`. Source text uses
 `&amp;`, `&lt;`, and `&gt;` for literal `&`, `<`, and `>`. To display plain text,
 remove the match markers first, then decode those three entities once.
 Human output preserves the original tags and bolds only matches when color
@@ -259,15 +260,14 @@ is enabled.
 
 | Example | Result |
 |---|---|
-| `burn search 'out of memory' --limit 5 --snippet` | Show up to five matching content records with highlighted excerpts. |
+| `burn search '"out of memory"' --limit 5 --snippet` | Show up to five matching content records with highlighted excerpts. |
 | `burn search 'permission AND denied' --session <uuid>` | Search within one session. |
 | `burn search 'mem*' --json` | Emit ranked matches as machine-readable JSON. |
 
 ## `burn hotspots`
 
-Use `burn hotspots` when you want to know what made a session or time window
-expensive. The default view attributes spend to files, bash commands, and
-subagents.
+Run `burn hotspots` for costs by file, shell command, and subagent. Use
+`burn hotspots --findings` to prioritize problems across sessions.
 
 With `--project` or `--group-by project`, the static Claude output-limit
 check uses the checkout root's `.claude/settings.json`. This gives sessions
@@ -279,15 +279,17 @@ Claude turns span multiple checkouts, Burn skips that static check.
 | `--since <range>` | Limit to a relative range or ISO timestamp. |
 | `--project <path>` | Limit to a project. |
 | `--session <id>` | Limit to a single session id. |
-| `--workflow <id>` | Limit to turns folded under a `workflowId` enrichment stamp. |
+| `--workflow <id>` | Filter by a [workflow tag](#tag-sessions). |
 | `--provider <csv>` | Restrict to providers (case-insensitive CSV — e.g. `anthropic,openai`). |
+| `--context-output-ratio-threshold <ratio>` | Flag sessions at or above this many context tokens per output token. Defaults to 382. |
+| `--context-output-min-tokens <n>` | Require this many context tokens for a ratio finding. Defaults to 1,000,000. |
 | `--all` | Show every row instead of the top 10. |
 | `--group-by <dim>` | Select `attribution`, `bash`, `bash-verb`, `file`, `subagent`, or `project`. Project grouping also works with `--patterns` and `--findings`. |
 | `--patterns [csv]` | Run hotspot-pattern detectors instead of the attribution view. Pass without a value to enable every detector, or pass a CSV (e.g. `retry-loop,failure-run`). |
 | `--findings` | Emit the unified findings table instead of the per-detector grouping. Implies `--patterns` if not already set. |
-| `--rank-by <cost\|bytes>` | Rank per-tool tables by USD or raw output bytes. Default: `cost`. |
-| `--ingest` | Run one ingest sweep before querying. |
-| `--explain-drift` | Reserved for relationship-drift analysis; currently exits with a directed unsupported message. |
+| `--rank-by <cost\|bytes>` | Rank per-tool tables by USD or raw output bytes. Defaults to `cost`. |
+| `--ingest` | Import new sessions before querying. |
+| `--explain-drift` | Reserved. Returns an unsupported error. |
 | `--json` | Emit machine-readable output. |
 
 | Example | Result |
@@ -304,9 +306,10 @@ Claude turns span multiple checkouts, Burn skips that static check.
 
 ## `burn overhead`
 
-Use `burn overhead` when you want to know how much standing instruction files
-cost. Burn discovers `CLAUDE.md`, `.claude/CLAUDE.md`, and `AGENTS.md`, then
-attributes cached prompt cost to files and headed sections.
+Estimate the cost of instructions loaded into context. In 5.x, Burn follows
+active user, ancestor, and project files, including `CLAUDE.md`,
+`.claude/CLAUDE.md`, `CLAUDE.local.md`, and `AGENTS.md`. Run
+`burn overhead trim` in a project with instruction files to preview suggested cuts.
 
 | Option | What it does |
 |---|---|
@@ -315,22 +318,22 @@ attributes cached prompt cost to files and headed sections.
 | `--project <path>` | Project to inspect. Defaults to the current directory. |
 | `--since <range>` | Limit attribution to a time window. |
 | `--kind <k>` | Limit to `claude-md` or `agents-md`. |
-| `trim --top <n>` | Recommendations per file. Default: `3`. |
+| `trim --top <n>` | Recommendations per file. Defaults to `3`. |
 | `deltas --session <id>` | Limit context deltas to one session. |
-| `deltas --top <n>` | Context-delta row cap. Default: `20`. |
-| `deltas --min-delta <tokens>` | Hide smaller increases. Default: `1000`; compactions always remain visible. |
-| `deltas --owner <all\|main\|subagent>` | Select inference rails. Default: `all`. |
+| `deltas --top <n>` | Context-delta row cap. Defaults to `20`. |
+| `deltas --min-delta <tokens>` | Hide smaller increases. Defaults to `1000`. Compactions always remain visible. |
+| `deltas --owner <all\|main\|subagent>` | Choose which conversations to include. Defaults to `all`. |
 | `deltas --explain` | Expand the intervening steps behind each delta. |
 | `--json` | Emit machine-readable attribution for report mode or structured trim recommendations in `trim` mode. |
 
 | Example | Result |
 |---|---|
-| `burn overhead` | Cost per overhead file and section. |
+| `burn overhead` | Cost per instruction file and section. |
 | `burn overhead --since 30d` | Overhead cost from the last 30 days. |
 | `burn overhead --kind claude-md` | Claude instruction files only. |
 | `burn overhead trim --top 3` | Top three trim recommendations per file. |
 | `burn overhead trim --json` | Structured trim recommendations with projected savings and unified diffs. |
-| `burn overhead deltas --top 10 --owner main` | Largest context-window increases on the main conversation rail. |
+| `burn overhead deltas --top 10 --owner main` | Largest context-window increases in the main conversation. |
 
 Burn attributes `CLAUDE.md` to Claude Code and `AGENTS.md` to Codex,
 OpenCode, Cursor and Grok. Conditional Cursor rules and Grok prompt
@@ -338,9 +341,8 @@ context files are outside this estimate.
 
 ## `burn compare`
 
-Use `burn compare` when you want evidence for model choice. It compares models
-on the work you actually ran, grouped by activity such as coding, debugging,
-testing, review, exploration, docs, and refactoring.
+Use model IDs from `burn summary` to compare cost and outcomes on observed
+work, grouped by activity. Different task mixes can affect the comparison.
 
 | Option | What it does |
 |---|---|
@@ -351,14 +353,14 @@ testing, review, exploration, docs, and refactoring.
 | `--workflow <id>` | Limit to turns folded with stamp `workflowId=<id>`. |
 | `--agent <id>` | Limit to turns folded with stamp `agentId=<id>`. |
 | `--provider <csv>` | Comma-separated effective providers (case-insensitive). |
-| `--min-sample <n>` | Flag cells below the sample threshold. Default: `5`. |
+| `--min-sample <n>` | Flag cells below the sample threshold. Defaults to `5`. |
 | `--per <request\|turn>` | Compare per-request or per-task cost for Codex. Defaults to `request`. |
-| `--fidelity <class>` | Minimum data quality: `full`, `usage-only`, `aggregate-only`, `cost-only`, or `partial`. |
+| `--fidelity <class>` | Minimum data quality. Choose `full`, `usage-only` (default), `aggregate-only`, `cost-only`, or `partial`. |
 | `--include-partial` | Include every turn. Shorthand for `--fidelity partial`. |
 | `--json` | Emit a stable JSON object. |
 | `--csv` | Emit one row per model/activity pair. |
 | `--bucket <duration>` | Emit a time series across `--since` instead of one comparison. |
-| `--no-archive` | Accepted for CLI parity; it is a no-op because the Rust SDK is SQLite-native. |
+| `--no-archive` | Compatibility flag. Has no effect. |
 
 By default, `burn compare`, `burn summary`, and `burn sessions list` count each
 model request in a Codex task. In `compare` and grouped `summary` reports,
@@ -371,9 +373,7 @@ keeps its own spend. The overall task count includes that task only once.
 Edits and retries across segments contribute a single outcome per model.
 Summary time series still show spend when each segment was recorded.
 
-`burn compare` reads the ledger as-is — it does not run an ingest sweep first.
-Run `burn ingest && burn compare claude-sonnet-4-6,claude-haiku-4-5 --since
-30d` (or keep `burn ingest --watch` running) when you need the freshest data.
+Run `burn ingest` first if you need an up-to-date comparison.
 
 | Example | Result |
 |---|---|
@@ -383,40 +383,33 @@ Run `burn ingest && burn compare claude-sonnet-4-6,claude-haiku-4-5 --since
 | `burn compare claude-sonnet-4-6,claude-haiku-4-5 --include-partial` | Include lower-fidelity records too. |
 | `burn compare claude-sonnet-4-6,claude-haiku-4-5 --since 7d --bucket 1d` | Daily comparison buckets for the last week. |
 
-Run `burn summary` to discover model IDs present in your ledger.
-
 ## `burn ingest`
 
-`burn ingest` syncs the relayhistory store (Claude Code, Codex, OpenCode,
-GitHub Copilot CLI, Cursor and Grok CLI sessions) and appends every session it changed since the
-ledger's last ingest. Reporting commands that refresh the ledger run the same
-step.
+Use `burn ingest` to update the ledger without running a report. In 5.x,
+Burn syncs the relayhistory store, imports changed sessions and remembers
+its position for the next run. Claude Code subagent usage rolls up to
+the parent session. Codex subagent threads have their own session IDs.
 
-Cursor transcripts live under `~/.cursor/projects/<project>/agent-transcripts/`.
+On `main`, Cursor transcripts live under `~/.cursor/projects/<project>/agent-transcripts/`.
 Grok CLI stores its sessions under `~/.grok/sessions/`. On upgrade, Burn
 checks existing sessions from these sources even when the ledger already
 has a sync watermark. It uses measured counters when present. A Grok
 context-window snapshot alone cannot establish billed usage. Turns missing
-usage or a model rate remain unpriced. Use `--by-provider` with `burn summary`
+usage or a model rate remain unpriced. Use `burn summary --by-provider`
 to see the `cursor` and `xai` defaults. Explicit router prefixes take precedence.
 
-GitHub Copilot CLI needs no setup: its session journals under
-`~/.copilot/session-state/` (or `$COPILOT_HOME`) are read retroactively. Copilot
-records output tokens per model call but input and cache tokens only as
-per-model running totals when a session shuts down, so each `copilot-cli` turn
-carries its output tokens and each shutdown adds one `per-session-aggregate`
-turn per model with the input, cache, and remaining output it accounts for. A
-model call that names no model bills nothing itself ($0); the shutdown's
-per-model aggregates carry its output, so every token is billed once under a
-known model. A session that has not shut down yet shows the output tokens of
-the model calls that name their model.
+GitHub Copilot CLI journals live in `~/.copilot/session-state/` or in
+`$COPILOT_HOME/session-state/`. Copilot records output for individual calls and reports
+per-model totals at shutdown. Until then, the report may omit input,
+cache tokens, and output from calls without a model ID. Burn records
+the balance at shutdown without counting the same output twice.
 
 | Option | What it does |
 |---|---|
 | `--watch` | Keep ingesting in the foreground as sessions change. |
-| `--interval <ms>` | Poll interval when filesystem events are off or unavailable. Default: `1000`. |
+| `--interval <ms>` | Poll interval when filesystem events are off or unavailable. Defaults to `1000`. |
 | `--quiet` | Suppress stderr progress spinner / breadcrumbs. One-shot mode still writes the final summary on stdout. |
-| `--hook claude` | Read one Claude Code hook payload from stdin and ingest its single transcript via the SDK fast-path. |
+| `--hook claude` | Read a [Claude Code hook](#claude-code-hooks) payload from stdin. |
 | `--no-fsevents` | In watch mode, use polling instead of filesystem events. |
 
 | Example | Result |
@@ -426,14 +419,39 @@ the model calls that name their model.
 | `burn ingest --watch --no-fsevents` | Poll when filesystem events are unreliable. |
 | `burn ingest --hook claude --quiet` | Claude Code hook path for orchestrators. |
 
+### Claude Code hooks
+
+To update at the end of a Claude Code turn, register
+`burn ingest --hook claude --quiet` as a Stop hook. Use the project’s
+`.claude/settings.json` or pass a settings file to Claude with
+`--settings` for one run. Burn doesn’t install hooks automatically.
+
+Claude sends JSON on stdin. With `session_id` and `transcript_path`,
+Burn reads just that transcript. With only `session_id`, it runs a full
+import. Invalid JSON and payloads without a string `session_id` are
+ignored. Hook processing errors go to stderr without interrupting Claude.
+
 ## `burn mcp-server`
 
-Use `burn mcp-server` when an agent should query its own spend mid-session via
-MCP. The server is stdio-only and read-only.
+Run `burn ingest` first. For live reports, leave `burn ingest --watch`
+running separately. Configure your MCP client to launch `burn` with the
+argument `mcp-server`. Clients that use `mcpServers` accept this configuration.
+
+```json
+{
+  "mcpServers": {
+    "burn": { "command": "burn", "args": ["mcp-server"] }
+  }
+}
+```
+
+Ask the agent “Which tools cost the most this week?” The server exposes
+read-only tools over standard input and output. For a custom Node server,
+see [`@relayburn/mcp`](../packages/mcp/README.md).
 
 | Option | What it does |
 |---|---|
-| `--session-id <uuid>` | Default session ID used by session cost, summary, and hotspots when the caller omits one. |
+| `--session-id <uuid>` | Default session for session cost, summary, hotspots, and analysis. Clients can override it. |
 | `--debug` | Emit protocol diagnostics to stderr. |
 
 | Tool | What it returns |
@@ -445,18 +463,18 @@ MCP. The server is stdio-only and read-only.
 | `burn__overhead` | Instruction-file token overhead and cost by file and section. |
 | `burn__overheadTrim` | Ranked instruction-file trimming recommendations and projected savings. |
 | `burn__compare` | Per-model, per-activity cost and outcome comparison. |
-| `burn__analyzeSession` | The ledger-less `burn.session-analysis.v1` diagnosis of one session (defaults to the registered session). |
-
-| Example | Result |
-|---|---|
-| `burn mcp-server --session-id <uuid>` | Start a stdio server whose session cost, summary, and hotspots tools default to that session. |
-| `burn mcp-server` | Start an unscoped stdio server; callers can pass filters explicitly, while overhead and compare remain cross-session by design. |
+| `burn__analyzeSession` | Diagnose one session directly in 5.x. Supply `harness` and a path or session ID, or use the default ID. |
 
 ## `burn state`
 
-Use `burn state` when reports look stale or you want to inspect or rebuild
-derived storage. Burn stores events and stamps in `burn.sqlite`, and
-content/search data in `content.sqlite`.
+Start with `burn state status` to check database paths, row counts, and
+retention before rebuilding or deleting data.
+
+**Back up both [ledger databases](#local-data) before any rebuild or
+forced reset.** Every rebuild target deletes turns and content, even
+`rebuild classify`. A forced reset also deletes stamps. The next import
+can restore only sessions still available from the source. A stamp export
+contains only tags.
 
 | Subcommand or option | What it does |
 |---|---|
@@ -475,17 +493,13 @@ content/search data in `content.sqlite`.
 | `burn state rebuild classify` | Drop derivable rows so the next ingest applies current classifier rules. |
 | `burn state prune --days 30` | Prune content older than 30 days. |
 
-Follow any `state rebuild` command with `burn ingest` to repopulate derived
-tables from the relayhistory store. Before a forced reset, back up
-enrichment with `burn stamps export`; ingest cannot reconstruct stamps from
-harness logs.
+After a rebuild, run `burn ingest` to import available history again.
 
 ## `burn sessions`
 
 `burn sessions list` prints recent sessions newest-first. The default window is
 seven days and the default limit is 20 rows. Use `--project`, `--grep`,
-`--since`, and `--limit` to narrow or widen the list; `--json` returns the same
-records for scripts. The `tokens` column and JSON `totalTokens` field include
+`--since`, and `--limit` to adjust the list. Use `--json` for scripts. On `main`, the `tokens` column and JSON `totalTokens` field include
 cached tokens and count reasoning tokens only once when the harness already
 includes them in output tokens.
 
@@ -494,14 +508,14 @@ burn sessions list --since 30d --limit 10
 burn sessions list --project . --json
 ```
 
-The full session IDs copy directly into `summary --session`, `hotspots
---session`, `overhead deltas --session`, and `flow --session`.
+Use a full session ID with `burn summary --session ID`, `burn hotspots --session ID`,
+`burn overhead deltas --session ID`, or `burn flow --session ID`.
 
 ## `burn flow`
 
 `burn flow --session <id>` emits a Mermaid inference-flow DAG to stdout. Use
 `--output <path>` for SVG, `--json` for the graph payload, and `--max-turns`
-to cap wide sessions (default: 50; `0` disables the cap). `--mermaid` forces
+to limit the graph to 50 turns by default. Set it to `0` for all turns. `--mermaid` forces
 Mermaid on stdout even when `--output` also writes an SVG.
 
 ```bash
@@ -521,8 +535,7 @@ burn stamps export
 
 `burn update --check` reports whether a release is available without
 installing it. Bare `burn update` installs the latest release through the
-package manager that installed Burn; `--force` reinstalls the latest release
-when already current. Automatic launch checks are controlled by
+original package manager. Use `--force` to reinstall the latest version. Automatic launch checks are controlled by
 `burn update toggle-auto-update --on` and
 `burn update toggle-auto-update --off`.
 
@@ -531,320 +544,164 @@ burn update --check
 burn update toggle-auto-update --off
 ```
 
-## Local Data
+## Local data
 
-Burn keeps its 2.x ledger in two SQLite databases. Both use WAL mode, so
-reporting readers can run while ingest writes. `burn.sqlite` is the event and
-metadata database; `content.sqlite` separates larger prompt, response, and
-search content from the compact analytical rows.
+Burn stores usage and searchable session content in separate local SQLite
+databases. **By default, imported content can include prompts, responses,
+and tool output.** Set `RELAYBURN_CONTENT_STORE=off` before importing to
+skip new text in `content.sqlite`. The events database still records tool
+targets, including Bash commands that may contain secrets. Existing data,
+agent logs, and the separate 5.x relayhistory store remain in place.
 
 | Path or setting | Purpose |
 |---|---|
 | `~/.agentworkforce/burn/burn.sqlite` | Events, stamps, sessions, relationships, and archive metadata. |
 | `~/.agentworkforce/burn/content.sqlite` | Prompt/response content and the FTS5 search index. |
-| `~/.agentworkforce/burn/config.json` | Content-storage, retention, and report-staleness configuration (`staleness.thresholdHours`; default `24`). |
+| `~/.agentworkforce/burn/config.json` | Content-storage, retention, and report-staleness configuration (`staleness.thresholdHours`, default `24`). |
 | `~/.agentworkforce/burn/pending-stamps/` | Temporary manifests used by launchers that do not expose a session ID before spawn. |
 | `RELAYBURN_HOME` | Override the whole Burn data directory. |
 | `RELAYBURN_SQLITE_PATH` | Override the events database path. |
 | `RELAYBURN_CONTENT_PATH` | Override the content database path. |
-| `RELAYBURN_CONTENT_STORE=full\|hash-only\|off` | Control content payload storage. Default: `full`. |
-| `RELAYBURN_CONTENT_TTL_DAYS=<days\|forever>` | Content retention. Default: `90`. |
-| `RELAYBURN_STALE_AFTER_HOURS=<n>` | Age after which reads warn that the ledger is stale. Default: `24`; set `-1` to disable. |
+| `RELAYBURN_CONTENT_STORE=full\|hash-only\|off` | Control content payload storage. Defaults to `full`. |
+| `RELAYBURN_CONTENT_TTL_DAYS=<days\|forever>` | Age threshold for `burn state prune`. Defaults to 90 days from import. |
+| `RELAYBURN_STALE_AFTER_HOURS=<n>` | Age after which reads warn that the ledger is stale. Defaults to `24`. Set `-1` to disable. |
 
-`RELAYBURN_HOME` relocates the complete layout. The two per-database overrides
-can place event and content data on different volumes. SQLite may create
-`-wal` and `-shm` files beside each open database; they are part of normal WAL
-operation.
-
-The relayhistory store is the upstream input for ingest; the ledger records
-how far it has read the store's change feed. `burn state status` shows
-database paths, row counts, schema metadata, and resolved retention. `burn
-state rebuild ...` clears derivable tables so the next ingest rebuilds every
-session from the store, `burn state prune` applies content retention, and
-`burn state reset` previews or performs a full derived-state wipe.
+Run `burn state prune` to delete expired content. Pruning is manual.
+Use `burn state status` to check the active paths and retention settings.
+In 5.x, set both `RELAYBURN_HOME` and `AI_HIST_DB` to keep the ledger
+and the session store separate from another installation. SQLite may
+create `-wal` and `-shm` files alongside each database.
 
 | Session history setting | Purpose |
 |---|---|
-| `AI_HIST_DB` | relayhistory database burn reads sessions from. Default: `~/.local/share/ai-hist/ai-history.db`. |
-| `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `OPENCODE_DB` | Harness store locations, as relayhistory resolves them. |
+| `AI_HIST_DB` | 5.x session store. Defaults to `$XDG_DATA_HOME/ai-hist/ai-history.db` or `~/.local/share/ai-hist/ai-history.db`. |
+| `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME` | Custom agent directories in 5.x. |
+| `OPENCODE_DB`, `OPENCODE_STORAGE_DIR` | OpenCode database file and legacy storage directory, respectively. |
+| `GROK_HOME` | Grok CLI directory on `main`. |
 
-## Packages
-
-| Package | Purpose |
-|---|---|
-| `relayburn` | npm install wrapper that resolves the prebuilt Rust `burn` binary from `@relayburn/cli-<platform>` optional dependencies. |
-| `@relayburn/sdk` | Node facade over the Rust SDK, resolved through `@relayburn/sdk-<platform>` optional dependencies. |
-| `@relayburn/cli-<platform>` | Prebuilt `burn` binary packages for supported OS/CPU targets. |
-| `@relayburn/sdk-<platform>` | Prebuilt napi-rs packages for supported OS/CPU targets. |
-| `relayburn-sdk` | Rust crate with the embedding API and internal reader/ledger/analyze/ingest modules; sessions come from the `ai-hist` crate. |
-| `relayburn-cli` | Rust crate that produces the `burn` binary. |
-
-## Development
-
-Run `pnpm run verify` to run every check CI runs.
-
-```bash
-pnpm install
-cargo build --workspace
-cargo test --workspace
-pnpm run test
-pnpm run build:napi
-```
-
-The npm workspace contains the Node SDK facade, the `relayburn` install
-wrapper, and the platform package manifests used by release automation.
-
-### Quality benchmark
-
-The Quality CI workflow runs [rust-oleum](https://github.com/AgentWorkforce/rust-oleum)
-(our own OSS code-quality ratchet, extracted from this repo) against
-`rust-oleum.toml` at the repo root: targets for complexity, Halstead
-difficulty, lines per file, coverage, CRAP, dead/redundant code, unsafe
-blocks, panic calls (bare and explained), lint suppressions (item- and
-file-level), public-API shape (`Rc`/`Arc`/`Box` in signatures, `get_`
-getters, public error types without an `Error` impl), denied warning groups,
-and rust-oleum's default `[lint_groups]`, plus a grandfathered `[baseline]` of
-existing violations. CI fails on new violations or regressions beyond a
-grandfathered ceiling; PRs additionally get `cargo-mutants` run over their
-diff (target: zero surviving mutants in changed lines).
-
-CI pins the crate version in `.github/workflows/quality.yml`
-(`RUST_OLEUM_VERSION`); install the same one locally. The gate reports
-coverage, CRAP, dead and redundant code only when it is handed the same
-inputs CI produces, so reproduce them before believing a local pass:
-
-```bash
-cargo install --locked rust-oleum --version 0.4.0
-# BURN_GOLDEN=1 is what CI sets: without it golden_diff_against_cli_snapshots
-# (crates/relayburn-cli/tests/golden.rs) returns early, so a local run skips
-# the CLI snapshot diffs CI enforces.
-BURN_GOLDEN=1 cargo llvm-cov --workspace --exclude relayburn-sdk-node --lcov --output-path lcov.info
-scripts/quality-clippy.sh > clippy-log.json
-
-rust-oleum                              # report + gate (source metrics only)
-rust-oleum --coverage lcov.info        # + coverage/CRAP
-rust-oleum --coverage lcov.info --clippy-log clippy-log.json   # what CI runs
-rust-oleum --coverage lcov.info --clippy-log clippy-log.json --tighten
-```
-
-`[baseline]` only shrinks. When your PR trips the gate, prefer refactoring
-under the target over adding baseline entries. If you refactor a
-grandfathered offender, run `--tighten` (with the same inputs) so the gain is
-locked in: it drops entries that now meet the target and lowers loose
-ceilings to today's values, and it never grandfathers a new violation.
-`--write-baseline` instead prints a fresh section to stdout; use it only when
-a metric starts being measured and everything it finds has to be
-grandfathered at once. Never raise a ceiling or add a new entry without
-calling it out in the PR description.
+Burn checks the npm registry or crates.io for updates at launch by default.
+Run `burn update toggle-auto-update --off` to disable automatic checks.
 
 ## Pricing
 
-Burn ships with a vendored [models.dev](https://models.dev) pricing snapshot.
-Refresh it with:
+Burn estimates USD from recorded usage and a bundled
+[models.dev](https://models.dev) snapshot. Your subscription, discounts,
+or provider rates can change what you pay. Missing prices can make totals
+incomplete. `burn measure` returns `null` for an unknown cost.
 
-```bash
-pnpm run pricing:update
+Put `models.dev.json` beside the events database, normally
+`~/.agentworkforce/burn/burn.sqlite`. If `RELAYBURN_SQLITE_PATH` points
+to `/data/usage.sqlite`, use `/data/models.dev.json`. Rerun the report
+to apply new rates without importing history again.
+
+On `main`, Burn applies long-context rates per Codex request when the
+breakdown accounts for the whole task. If only a multi-request total is
+available, it uses the base rate and may underestimate cost. `--per turn`
+changes how tasks are counted and leaves total spend unchanged.
+
+## Packages
+
+| If you want to… | Use |
+| --- | --- |
+| Run reports in a terminal | [`relayburn`](../packages/relayburn/README.md) on npm or `cargo install relayburn-cli --locked` |
+| Query sessions from JavaScript or TypeScript | [`@relayburn/sdk`](../packages/sdk-node/README.md) |
+| Query sessions from Rust | [`relayburn-sdk`](#rust-sdk) |
+| Give an agent read-only tools | [`burn mcp-server`](#burn-mcp-server) or [`@relayburn/mcp`](../packages/mcp/README.md) |
+| Track a workflow or agent across sessions | [Tag sessions](#tag-sessions) |
+
+## Rust SDK
+
+From an existing Cargo project, run `cargo add relayburn-sdk@4.1`.
+Save this as `src/main.rs` and run `cargo run` to print cost by model.
+
+```rust
+use relayburn_sdk::{ingest, summary};
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    ingest(Default::default())?;
+    let report = summary(Default::default())?;
+    for row in report.by_model {
+        println!("{}: {} tokens, ${:.4}", row.model, row.tokens, row.cost);
+    }
+    Ok(())
+}
 ```
 
-The weekly `Update models.dev pricing` workflow runs the same command and opens
-or updates a review PR when the snapshot changes. Before opening the PR, it
-checks the upstream payload for regressions and runs the Rust SDK test suite.
+These calls are synchronous. If another process updates the ledger, skip
+`ingest`. For repeated queries, open a handle with `Ledger::open` and
+call `handle.summary(...)`. See the [4.1 API](https://docs.rs/relayburn-sdk/4.1.0/relayburn_sdk/)
+and [5.x migration notes](migrating-to-5.md#embedders).
 
-User overrides live at `$RELAYBURN_HOME/models.dev.json` and take precedence at
-lookup time.
+## Tag sessions
 
-Long-context rates apply to individual model requests. A Codex task may
-span many requests. When the recorded requests account for all of the
-task's usage, Burn prices each request and adds the results. If the
-breakdown is missing or inconsistent, Burn uses the base rate for that
-multi-request task. The estimate can then be low if a request actually
-crossed a pricing threshold. Changing `--per` changes the denominator
-without changing the bill.
-
-## What this is for
-
-Agent spend happens in a blind spot. You can see a daily dollar total, and
-maybe a breakdown by model. You cannot see which tool call, file, subagent, or
-workflow step drove the cost. Burn makes that question answerable.
-
-The deeper question burn is built around is:
-
-> **Would the same work cost less with a different model, harness, or tool
-> choice - in dollars or token usage?**
-
-You cannot answer that from aggregate spend. It requires attribution at the
-level of the actual work: this Read cost $0.47 because it added 8,200 tokens to
-context that rode in every one of the next 23 turns' cache-reads. Once spend is
-visible at that grain, the choice between Opus and Haiku, between Claude Code
-and another harness, or between letting an agent re-read a file and passing it
-a cached summary, becomes a decision you can reason about instead of a guess.
-
-Three concrete questions follow:
-
-1. **How much did I spend?** - per agent, workflow, session, model, and tool call.
-2. **Why was it spent?** - tool calls, files, subagents, cache-hit vs fresh input, and persistence.
-3. **Where can I save?** - redundant reads, bloated context prefixes, retry loops, and model choices that cost more than they needed to.
-
-Burn is local-first. Data lives in SQLite databases on your machine. The
-on-launch update check is enabled by default and sends a GET request to the npm
-registry or crates.io, depending on the install channel. Disable it with
-`burn update toggle-auto-update --off`. Pricing is looked up at query time from
-a vendored snapshot, so
-rate corrections never require rewriting the ledger.
-
-## What burn is not
-
-- Not a dashboard or a product with a UI of its own.
-- Not an automatic optimizer. It surfaces the choices; you decide.
-- Not a leaderboard or a social service.
-
-## Composability: how burn plugs into a spawner
-
-Burn is designed to be called by whatever code spawns agent sessions. If you
-control the spawn, you know things the session log never records on its own:
-the workflow this session is part of, the persona it is running as, the agent
-ID, and the tier. Burn accepts that context, attaches it to the session, and
-makes it queryable later alongside the usage data from the session log.
-
-The primitive is **stamping**: attach metadata to a session by ID, before or
-after any turns have been recorded. Launchers that do not know the session ID
-before spawn should call `@relayburn/sdk` `writePendingStamp()` before
-starting the agent, then run `burn ingest` / `ingest()` to fold the tags onto
-the discovered turns. Direct Rust embedders with an exact session ID can use
-`relayburn_sdk::Stamp` and `relayburn_sdk::StampSelector` against a
-`LedgerHandle`.
-
-Stamp selectors:
-
-- `{ sessionId }` - all turns in a session.
-- `{ messageId }` - exactly one turn.
-- `{ sessionId, range: { fromTs, toTs } }` - a time window, such as a single workflow step within a long-lived session.
-
-Enrichment values are plain strings (`Record<string, string>`). Burn does not
-care what keys you use. Typical keys: `agentId`, `parentAgentId`,
-`workflowId`, `stepId`, `persona`, `tier`, `harness`, `userLabel`.
-
-This is the composability surface. Burn stays small; the spawner owns the
-context and decides what to attach.
-
-### Spawner-integrated ingest
-
-The recommended launcher integration is the Node SDK pending-stamp primitive:
+Launchers can add metadata that session logs omit. When the session ID
+is unknown, call `writePendingStamp` **before** starting the agent in the
+same working directory.
 
 ```js
-import { writePendingStamp } from "@relayburn/sdk";
+import { writePendingStamp } from '@relayburn/sdk'
 
 await writePendingStamp({
-  harness: "codex",
+  harness: 'codex',
   cwd: process.cwd(),
-  enrichment: {
-    persona: "code-reviewer",
-    personaTier: "senior",
-    agentworkforce: "1",
-  },
-});
+  enrichment: { workflowId: 'release', persona: 'reviewer' },
+})
 ```
 
-Then spawn the harness normally and let `burn ingest` or `ingest()` pick the
-session up. Claude launchers can either preallocate `--session-id` and
-write an exact session stamp from Rust, or use `writePendingStamp({ harness:
-"claude", ... })` when the final session ID is not available before spawn.
+Start the agent, then run `burn ingest`. Burn matches the pending tags
+using the agent type, working directory, and session file modification time.
+Use `burn summary --workflow release` to filter the report or `burn summary --group-by-tag persona` to compare roles.
 
-Codex and OpenCode do not expose a pre-spawn session ID. `writePendingStamp()`
-writes a pending-stamp manifest under `$RELAYBURN_HOME/pending-stamps/` before
-the launcher spawns the agent. Ingest resolves the manifest against the first
-matching session file before the first turn is appended. Claude launchers can
-use the same pending-stamp path when the final session ID is not available
-before spawn. Abandoned pending manifests are cleaned up after 24 hours.
+If you know the session ID, use `writeStamp({ sessionId, enrichment })`.
+Rust callers can target a session, message, or range with `StampSelector`.
+Use `burn stamps export` to back up the tags.
 
-For passive ingest, run:
+## Development
 
-```bash
-burn ingest
-burn ingest --watch --interval 1000
+Use Node.js 22+, [the pinned pnpm version](../package.json), and
+[the repository Rust toolchain](../rust-toolchain.toml). From the root,
+build the native binding and enable the CLI snapshots and Node tests.
+
+```sh
+pnpm install
+cargo build --locked -p relayburn-cli
+pnpm run build:napi:debug
+BURN_GOLDEN=1 RELAYBURN_SDK_NAPI_BUILT=1 pnpm run verify
+pnpm run test:bundle
 ```
 
-`burn ingest` syncs session history once and uses the same watermark and dedup
-path as the reporting commands. `burn ingest --watch` keeps that loop running
-in the foreground.
+`pnpm run verify` checks Rust formatting and lints, runs Rust tests,
+builds the workspace packages, and runs Node tests. The bundle smoke
+test and [quality benchmark](#quality-benchmark) run separately.
 
-### Hook-based ingest for orchestrators
+To refresh bundled model rates, run `pnpm run pricing:update` and
+review the diff. The weekly pricing workflow also proposes updates.
 
-If your code already controls the Claude Code spawn, you can install burn's
-hooks per invocation via Claude's `--settings` flag without mutating global
-`~/.claude/settings.json`. Wire the hook command to:
+### Quality benchmark
 
-```bash
-burn ingest --hook claude --quiet
+The [quality workflow](../.github/workflows/quality.yml) runs
+[rust-oleum](https://github.com/AgentWorkforce/rust-oleum) against
+[the repository baseline](../rust-oleum.toml). New violations and
+regressions fail CI. For Rust changes, CI also checks that tests catch
+mutations on changed lines.
+
+Install `cargo-llvm-cov` and the pinned `RUST_OLEUM_VERSION` from the
+workflow. Include the golden CLI tests and Clippy diagnostics to match CI.
+
+```sh
+rustup component add llvm-tools-preview
+cargo install --locked cargo-llvm-cov
+cargo install --locked rust-oleum --version 0.4.0
+BURN_GOLDEN=1 cargo llvm-cov --workspace --exclude relayburn-sdk-node --lcov --output-path lcov.info
+scripts/quality-clippy.sh > clippy-log.json
+rust-oleum --coverage lcov.info --clippy-log clippy-log.json
 ```
 
-Hook payloads land on stdin and get forwarded to `burn ingest`, which indexes
-just that transcript. The command is safe to re-fire on every hook; appends are
-idempotent, so the hook path and a full ingest reconcile against the same
-session.
-
-## FAQ
-
-### What does `burn ingest` do?
-
-Each supported harness writes its own session transcripts
-to disk in its own format. relayhistory reads those into one session store;
-`burn ingest` syncs that store, derives burn's turns, costs, and activity from
-what changed, and writes them into burn's local SQLite ledger so the query
-commands (`summary`, `hotspots`, `overhead`, `compare`) have something to read
-against. Three modes:
-
-- **One-shot** — `burn ingest` syncs session history once and exits.
-  Good for backfilling or catching up before a query.
-- **Watch** — `burn ingest --watch` keeps a loop running in the foreground and
-  picks up new turns as harnesses write them.
-- **Hook** — `burn ingest --hook claude --quiet` reads a single Claude Code
-  hook payload from stdin and ingests the transcript it points at.
-
-### What is a "hook"?
-
-Claude Code (and similar harnesses) lets users register shell commands that
-fire on lifecycle events — turn start, tool use, session end, etc. When an
-event fires, Claude pipes a JSON payload describing what just happened into
-the registered command's stdin.
-
-After you [register the handler in Claude Code settings](#how-is-the-hook-installed),
-Claude Code runs `burn ingest --hook claude` for each configured event. Burn
-reads the event payload from stdin and ingests the transcript it references.
-
-### Why both watch and hook?
-
-- **Hook** is the preferred path when the harness supports it: push-based,
-  exact, no polling.
-- **Watch** is the fallback for harnesses without hooks, or when the user
-  hasn't wired one up. It follows filesystem events, polling as a backstop.
-- **One-shot** is for backfill, cron, or "just give me numbers now."
-
-For most solo users, `burn ingest --watch` in a background terminal is
-simplest. The hook path matters most when you're building a launcher that
-spawns Claude Code programmatically and wants per-invocation control without
-mutating global config.
-
-### How is the hook installed?
-
-Burn does not ship an auto-installer. There are two integration paths:
-
-**Per-invocation (orchestrators / launchers).** If you control the Claude
-Code spawn, pass `--settings <path>` to Claude with a JSON file that
-registers `burn ingest --hook claude --quiet` against the hook events you
-care about. This is the recommended path because it avoids touching global
-config and stays scoped to the invocation.
-
-**Global (manual).** Edit `~/.claude/settings.json` (or the project-level
-`.claude/settings.json`) and add `burn ingest --hook claude --quiet` to the
-hook events you want to wire. Burn's hook policy is to always exit 0 so it
-can never break the surrounding Claude Code session, and payloads missing
-`session_id` or `transcript_path` are ignored, so wiring it onto extra
-events is safe.
-
-If you don't want to deal with hook config at all, run `burn ingest --watch`
-instead — same data, slightly higher latency.
+Refactor violations before changing the baseline. After an improvement,
+rerun the last command with `--tighten` to lower existing ceilings.
+Reserve `--write-baseline` for a newly tracked metric. Disclose any new
+or raised ceiling in the PR description.
 
 ## License
 
-Apache-2.0 - Copyright 2026 Agent Workforce Incorporated
+[Apache 2.0](../LICENSE) · Copyright 2026 Agent Workforce Incorporated

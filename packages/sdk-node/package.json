@@ -1,7 +1,7 @@
 {
   "name": "@relayburn/sdk",
   "version": "5.0.0-next.0",
-  "description": "Embeddable Relayburn SDK — napi-rs bindings over the Rust relayburn-sdk crate (2.x). Drop-in replacement for the TS @relayburn/sdk@1.x.",
+  "description": "Track token usage and estimated costs for coding agents in Node.js with Burn’s native Rust SDK.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./src/index.js",

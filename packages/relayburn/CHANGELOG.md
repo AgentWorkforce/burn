@@ -4,6 +4,7 @@ All notable changes to `relayburn`.
 
 ## [Unreleased]
 
+- The quickstart now imports sessions with `burn summary --ingest` before checking for costly patterns.
 - Reading an incomplete legacy snapshot preserves the ledger. Replaying imported stamps avoids duplicate entries and respects message ranges.
 - `burn ingest` preserves independent turns with matching usage and checks older ledgers for missing turns.
 - Codex reports apply long-context pricing per request when the request breakdown is complete. A multi-request total alone uses the base rate.

@@ -4,6 +4,7 @@ All notable changes to `@relayburn/mcp`.
 
 ## [Unreleased]
 
+- Documented a working stdio server and which tools ship in the Node package and CLI server.
 - `burn__sessionCost` and `burn__fingerprint` reject invalid filters before looking up the default session or querying the entire ledger.
 - `burn__summary` reports unpriced turns, their models and the counts for each stop reason.
 - `burn__hotspots` supports `groupBy: "project"`. `burn__compare` accepts `per` to count requests or task turns. Token totals count reasoning inside output once.

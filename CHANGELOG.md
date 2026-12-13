@@ -6,6 +6,10 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 5.0.0: burn reads every session through relayhistory (`ai-hist` 0.49) and no longer parses harness logs. See `docs/migrating-to-5.md`.
 
+### Documentation
+
+- Updated the quickstart to import history before reporting and separated stable, preview, and source-only features in the guide.
+
 ### Breaking
 
 - `burn ingest` syncs the relayhistory store (`$AI_HIST_DB`, else `~/.local/share/ai-hist/ai-history.db`, created on first use; the `ai-hist` CLI is not required) and appends the sessions its change feed reports since the ledger's watermark. The first run on a 4.x ledger rebuilds every session once (minutes on a large history); matching turn identities keep it from duplicating any. Later runs with nothing new finish in well under a second.
