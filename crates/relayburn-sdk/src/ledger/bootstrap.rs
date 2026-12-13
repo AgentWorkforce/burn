@@ -196,34 +196,63 @@ impl Snapshot {
     }
 
     fn restore_stamps(&mut self, tx: &Transaction<'_>) -> Result<()> {
-        let mut existing = crate::ledger::reader::list_stamps(tx)?;
-        // Earlier replays could store adjacent copies. Count a run once,
-        // just as for incoming stamps, without deleting any saved rows.
-        existing.dedup();
+        // Keep every saved position. Interleaved sessions in a snapshot
+        // can legitimately put two equal rows next to each other on disk.
+        let existing = crate::ledger::reader::list_stamps(tx)?;
         if !self.turns.is_empty() {
             self.relationships
                 .extend(existing.iter().filter_map(writer::synthesize_relationship));
         }
-        // Count each exact (timestamp, selector, enrichment) occurrence.
-        // A new annotation in another session must not consume a saved
-        // override. Insert unmatched occurrences in file order so A→B→A
-        // keeps its last A even when all three timestamps are identical.
-        let mut known = HashMap::<&Stamp, usize>::new();
-        for stamp in &existing {
-            *known.entry(stamp).or_default() += 1;
-        }
         self.stamps.dedup();
-        for stamp in &self.stamps {
-            if let Some(count) = known.get_mut(stamp).filter(|count| **count != 0) {
-                *count -= 1;
-                continue;
-            }
+        for stamp in missing_stamps(&existing, &self.stamps) {
             writer::insert_stamp(tx, stamp)?;
             self.relationships
                 .extend(writer::synthesize_relationship(stamp));
         }
         Ok(())
     }
+}
+
+/// Reuse saved occurrences in fold order. Once a stamp is appended, any
+/// subsequent override of the same tag must follow it, even when an older
+/// copy exists. Independent sessions and tags can still reuse their rows.
+fn missing_stamps<'a>(existing: &[Stamp], incoming: &'a [Stamp]) -> Vec<&'a Stamp> {
+    let mut saved = HashMap::<&Stamp, Vec<usize>>::new();
+    for (index, stamp) in existing.iter().enumerate().rev() {
+        saved.entry(stamp).or_default().push(index);
+    }
+    let mut ordered = HashMap::<&str, Vec<(&Stamp, usize)>>::new();
+    let mut missing = Vec::new();
+    for stamp in incoming {
+        let prior = ordered.entry(&stamp.ts).or_default();
+        let matched = saved.get_mut(stamp).and_then(|positions| {
+            let lower_bound = prior
+                .iter()
+                .filter(|(earlier, _)| can_override(earlier, stamp))
+                .map(|(_, index)| *index)
+                .max()
+                .unwrap_or_default();
+            // Each index appears in one stack and is popped at most once.
+            std::iter::from_fn(|| positions.pop()).find(|i| (lower_bound..).contains(i))
+        });
+        if matched.is_none() {
+            missing.push(stamp);
+        }
+        // A new row follows every saved row.
+        prior.push((stamp, matched.unwrap_or(existing.len())));
+    }
+    missing
+}
+
+/// Missing bounds and ranges can overlap. Only skip an ordering constraint
+/// when the selectors or the tag keys prove the writes are independent.
+fn can_override(a: &Stamp, b: &Stamp) -> bool {
+    let compatible = |x: &Option<String>, y: &Option<String>| {
+        x.as_ref().zip(y.as_ref()).is_none_or(|(x, y)| x == y)
+    };
+    compatible(&a.selector.session_id, &b.selector.session_id)
+        && compatible(&a.selector.message_id, &b.selector.message_id)
+        && a.enrichment.keys().any(|k| b.enrichment.contains_key(k))
 }
 
 fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {

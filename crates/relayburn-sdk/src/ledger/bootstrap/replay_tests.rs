@@ -301,6 +301,55 @@ fn old_duplicate_rows_do_not_consume_a_later_override() {
 }
 
 #[test]
+fn replay_with_a_saved_suffix_matches_a_fresh_import() {
+    let turn = turn_envelope_line("a", "one", 1);
+    let a = STAMP.replace("child", "A");
+    let b = STAMP.replace("child", "B");
+    for first in [
+        a.clone(),
+        a.replace(r#""sessionId":"a""#, r#""messageId":"one""#),
+    ] {
+        let snapshot = format!("{turn}\n{first}\n{b}");
+        let fresh = TempDir::new().unwrap();
+        fs::write(fresh.path().join("ledger.jsonl"), &snapshot).unwrap();
+        let expected = open(fresh.path())
+            .unwrap()
+            .query_turns(&Query::default())
+            .unwrap();
+        assert_eq!(expected[0].enrichment["agentId"], "B");
+
+        let upgraded = TempDir::new().unwrap();
+        let home = upgraded.path();
+        fs::write(home.join("ledger.jsonl"), format!("{turn}\n{b}")).unwrap();
+        drop(open(home).unwrap());
+        newer_snapshot(home, &snapshot);
+        let ledger = open(home).unwrap();
+        assert_eq!(ledger.query_turns(&Query::default()).unwrap(), expected);
+        let stamps = ledger.list_stamps().unwrap();
+        drop(ledger);
+        newer_snapshot(home, &snapshot);
+        let ledger = open(home).unwrap();
+        assert_eq!(ledger.query_turns(&Query::default()).unwrap(), expected);
+        assert_eq!(ledger.list_stamps().unwrap(), stamps);
+    }
+}
+
+#[test]
+fn interleaved_sessions_reuse_every_saved_occurrence() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let b = STAMP.replace("\"a\"", "\"b\"");
+    fs::write(home.join("ledger.jsonl"), &b).unwrap();
+    drop(open(home).unwrap());
+    // B is already on disk. The two A occurrences land adjacent to
+    // each other, and must both be available on the next replay.
+    for _ in 0..3 {
+        newer_snapshot(home, format!("{STAMP}\n{b}\n{STAMP}"));
+        assert_eq!(open(home).unwrap().count_table("stamps").unwrap(), 3);
+    }
+}
+
+#[test]
 fn new_stamp_in_another_session_preserves_a_live_override() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
