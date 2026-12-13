@@ -452,10 +452,15 @@ fn project_rollup_uses_canonical_identity_then_path_and_counts_reasoning_once() 
 #[test]
 fn resumed_task_segments_count_once_across_summary_compare_and_buckets() {
     let (_dir, mut handle) = handle();
-    let segments = [
+    let mut segments = [
         turn(SourceKind::Codex, CODEX, "t1@10", "gpt-5.4", Some(4)),
         turn(SourceKind::Codex, CODEX, "t1@200", "gpt-5.4", Some(5)),
     ];
+    for t in &mut segments {
+        t.activity = Some(crate::reader::ActivityCategory::Coding);
+        t.has_edits = Some(true);
+        t.retries = Some(0);
+    }
     assert_eq!(handle.raw_mut().append_turns(&segments).unwrap(), 2);
     let opts = || SummaryReportOptions {
         per: CountUnit::Turn,
@@ -483,6 +488,8 @@ fn resumed_task_segments_count_once_across_summary_compare_and_buckets() {
     let result = handle.compare(compare()).unwrap();
     assert_eq!(result.analyzed_turns, 2);
     let cell = result.cells.iter().find(|c| c.turns > 0).unwrap();
+    assert_eq!(result.cells.iter().filter(|c| !c.no_data).count(), 1);
+    assert_eq!((cell.edit_turns, cell.one_shot_turns), (1, 1));
     assert!((cell.cost_per_turn.unwrap() - report.total_cost.total / 2.0).abs() < 0.000001);
     let buckets = handle.compare_timeseries(compare(), 30 * 86_400).unwrap();
     assert_eq!(
@@ -522,4 +529,64 @@ fn non_grouped_reports_reject_a_task_denominator() {
             .to_string()
             .contains("per turn requires a grouped summary"));
     }
+}
+
+#[test]
+fn resumed_task_outcomes_stay_together_but_each_model_keeps_its_tariff() {
+    use crate::reader::ActivityCategory;
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut start = turn(SourceKind::Codex, CODEX, "t@1", "gpt-5.4", Some(1));
+    start.activity = Some(ActivityCategory::Exploration);
+    start.has_edits = Some(true);
+    let mut resume = turn(SourceKind::Codex, CODEX, "t@20", "gpt-5.4", Some(3));
+    resume.ts = "2026-04-24T00:00:00.000Z".into();
+    resume.activity = Some(ActivityCategory::Coding);
+    resume.has_edits = Some(true);
+    resume.retries = Some(2);
+    let mut finish = turn(SourceKind::Codex, CODEX, "t", "gpt-5", Some(1));
+    finish.ts = "2026-04-24T00:00:01.000Z".into();
+    finish.activity = Some(ActivityCategory::Review);
+    handle
+        .raw_mut()
+        .append_turns(&[start, resume, finish])
+        .unwrap();
+    let opts = |per| CompareOptions {
+        per,
+        models: vec!["gpt-5.4".into(), "gpt-5".into()],
+        since: Some("2026-04-23T00:00:00Z".into()),
+        min_sample: Some(2),
+        ..Default::default()
+    };
+    let requests = handle.compare(opts(CountUnit::Request)).unwrap();
+    let tasks = handle.compare(opts(CountUnit::Turn)).unwrap();
+    assert_eq!(requests.analyzed_turns, 5);
+    assert_eq!(tasks.analyzed_turns, 1);
+    assert_eq!(tasks.categories, ["exploration"]);
+    for cell in &tasks.cells {
+        assert_eq!(cell.turns, 1);
+        assert_eq!(
+            tasks.totals[&cell.model].total_cost,
+            requests.totals[&cell.model].total_cost
+        );
+        assert!((cell.total_cost - requests.totals[&cell.model].total_cost).abs() < 0.000001);
+        assert_eq!(cell.cost_per_turn, Some(cell.total_cost));
+        assert_eq!(cell.insufficient_sample, cell.model == "gpt-5");
+    }
+    let edits = tasks.cells.iter().find(|c| c.model == "gpt-5.4").unwrap();
+    assert_eq!(
+        (edits.edit_turns, edits.one_shot_turns, edits.median_retries),
+        (1, 0, Some(2.0))
+    );
+    let series = handle
+        .compare_timeseries(opts(CountUnit::Turn), 86_400)
+        .unwrap();
+    assert_eq!(series.buckets[0].result.analyzed_turns, 1);
+    assert_eq!(series.buckets[0].result.categories, tasks.categories);
+    for cell in &series.buckets[0].result.cells {
+        assert!(
+            (cell.cost_per_turn.unwrap() - tasks.totals[&cell.model].total_cost).abs() < 0.000001
+        );
+    }
+    assert_eq!(series.buckets[1].result.analyzed_turns, 0);
 }

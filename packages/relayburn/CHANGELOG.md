@@ -5,7 +5,7 @@ All notable changes to `relayburn`.
 ## [Unreleased]
 
 - `burn ingest`, `burn analyze` and `burn measure` support Cursor and Grok CLI sessions.
-- `burn sessions` shows the total tokens used by each session in the selected time window.
+- `burn sessions list` shows the total tokens used by each session in the selected time window.
 - Summaries and session totals count reasoning tokens once when the harness includes them in output.
 - `burn summary` accepts `--group-by project` and `--group-by harness`, including with `--bucket`.
 - `burn hotspots --group-by project` separates attribution and findings by project.

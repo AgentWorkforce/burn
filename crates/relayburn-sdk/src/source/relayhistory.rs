@@ -46,9 +46,17 @@ pub(crate) fn source_kind(source: Source) -> Option<SourceKind> {
 pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> SessionRecords {
     let mut records = records_for_source(ev, billing);
     if let Some(key) = canonical_project(&ev.session) {
+        let inherited = ev.session.project_key_method.as_deref() == Some("inherited");
         for turn in &mut records.turns {
-            // The checkout may have moved or changed remotes since capture.
-            turn.project_key = Some(key.to_owned());
+            // A delegated session belongs to its parent. A captured remote
+            // describes the starting checkout, but a task may switch repos.
+            let changed_cwd = matches!(
+                (&turn.project, &ev.session.cwd),
+                (Some(project), Some(cwd)) if std::path::Path::new(project) != std::path::Path::new(cwd)
+            );
+            if inherited || !changed_cwd || turn.project_key.is_none() {
+                turn.project_key = Some(key.to_owned());
+            }
         }
     }
     records

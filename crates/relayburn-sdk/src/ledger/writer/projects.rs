@@ -37,7 +37,9 @@ impl Ledger {
             for turn in candidates {
                 changed += update.execute(params![
                     turn.project,
-                    canonical.or(turn.project_key.as_deref()),
+                    // Mapping has already resolved task-specific checkouts
+                    // and inherited keys. Replay must retain that decision.
+                    turn.project_key.as_deref().or(canonical),
                     turn.source.wire_str(),
                     turn.session_id,
                     turn.message_id

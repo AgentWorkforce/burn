@@ -98,6 +98,7 @@ struct Accum {
     edit_turns: u64,
     one_shot_turns: u64,
     priced_turns: u64,
+    missing_price: bool,
     total_cost: f64,
     retries_samples: Vec<u64>,
     cache_read: u64,
@@ -132,10 +133,11 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
         } else {
             t.model.as_str()
         };
-        if let Some(ref filter) = model_filter {
-            if !filter.iter().any(|m| m == model) {
-                continue;
-            }
+        if model_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.iter().any(|m| m == model))
+        {
+            continue;
         }
         let cat = activity_label(t.activity);
         // One clone per *new* model — `by_model_category` is the canonical
@@ -166,6 +168,10 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
             acc.priced_turns += requests;
             acc.total_cost += c.total;
             mt.total_cost += c.total;
+        } else {
+            // A resumed segment can add spend without adding a second
+            // task. A missing price still invalidates the cell average.
+            acc.missing_price = true;
         }
         if t.has_edits.unwrap_or(false) {
             acc.edit_turns += 1;
@@ -262,10 +268,7 @@ fn to_cell(acc: Option<&Accum>, min_sample: u64) -> CompareCell {
         one_shot_turns: acc.one_shot_turns,
         priced_turns: acc.priced_turns,
         total_cost: acc.total_cost,
-        cost_per_turn: cost_per_request(
-            (acc.priced_turns == acc.turns).then_some(acc.total_cost),
-            acc.turns,
-        ),
+        cost_per_turn: cost_per_request((!acc.missing_price).then_some(acc.total_cost), acc.turns),
         one_shot_rate: if acc.edit_turns > 0 {
             Some(acc.one_shot_turns as f64 / acc.edit_turns as f64)
         } else {

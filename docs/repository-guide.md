@@ -355,10 +355,16 @@ testing, review, exploration, docs, and refactoring.
 | `--bucket <duration>` | Emit a time series across `--since` instead of one comparison. |
 | `--no-archive` | Accepted for CLI parity; it is a no-op because the Rust SDK is SQLite-native. |
 
-By default, `burn compare`, `burn summary`, and `burn sessions` count each
+By default, `burn compare`, `burn summary`, and `burn sessions list` count each
 model request in a Codex task. In `compare` and grouped `summary` reports,
 `--per turn` counts each Codex task once. Other harnesses keep their usual
 counts. `--min-sample` always counts stored turn records.
+
+For task comparisons, the first visible segment sets the activity and time
+bucket for the whole task. Each model that worked on it counts it once and
+keeps its own spend. The overall task count includes that task only once.
+Edits and retries across segments contribute a single outcome per model.
+Summary time series still show spend when each segment was recorded.
 
 `burn compare` reads the ledger as-is — it does not run an ingest sweep first.
 Run `burn ingest && burn compare claude-sonnet-4-6,claude-haiku-4-5 --since
