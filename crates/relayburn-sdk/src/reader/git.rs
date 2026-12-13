@@ -96,7 +96,17 @@ pub(crate) fn same_checkout(start: &str, current: &str) -> bool {
     }
     // A worktree's commondir typically ends in a relative "../..".
     let common = |dir| find_git_dir(dir).map(|path| path.canonicalize().unwrap_or(path));
-    common(start).is_some_and(|git| common(current) == Some(git))
+    match (common(start), common(current)) {
+        (Some(a), Some(b)) => a == b,
+        // Offline replay may have neither checkout. Preserve the captured
+        // key for a descendant, never for a sibling or an escape via "..".
+        (None, None) => current.strip_prefix(start).is_ok_and(|suffix| {
+            suffix
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        }),
+        _ => false,
+    }
 }
 
 fn find_git_dir(start: &Path) -> Option<PathBuf> {
@@ -380,6 +390,19 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         let got = resolver.resolve(&nested.to_string_lossy());
         assert_eq!(got.project_key.as_deref(), Some("github.com/foo/bar"));
+    }
+
+    #[test]
+    fn missing_checkout_preserves_only_its_own_descendants() {
+        let dir = tempdir().unwrap();
+        let start = dir.path().join("repo");
+        let root = start.to_string_lossy();
+        assert!(same_checkout(&root, &format!("{root}/src")));
+        assert!(!same_checkout(&root, &format!("{root}-other")));
+        assert!(!same_checkout(&root, &format!("{root}/../scratch")));
+        let submodule = start.join("vendor");
+        fs::create_dir_all(submodule.join(".git")).unwrap();
+        assert!(!same_checkout(&root, &submodule.to_string_lossy()));
     }
 
     #[test]

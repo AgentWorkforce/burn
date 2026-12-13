@@ -348,7 +348,13 @@ fn project_refresh_keeps_the_effective_key_for_delegated_turns() {
 
 #[test]
 fn codex_tasks_keep_their_own_repositories_on_import_and_replay() {
-    for second_is_repo in [true, false] {
+    enum Destination {
+        OtherRepo,
+        Scratch,
+        RemovedCheckout,
+    }
+    use Destination::*;
+    for destination in [OtherRepo, Scratch, RemovedCheckout] {
         let sandbox = Sandbox::new();
         let checkout = |name: &str| {
             let repo = sandbox.dir.path().join(name);
@@ -361,19 +367,27 @@ fn codex_tasks_keep_their_own_repositories_on_import_and_replay() {
             .unwrap();
             repo
         };
+        // The global project resolver caches local keys, so model a
+        // fresh process by moving the checkout before the first resolution.
         let alpha = checkout("alpha");
-        let beta = if second_is_repo {
-            checkout("beta")
-        } else {
-            let scratch = sandbox.dir.path().join("scratch");
-            fs::create_dir_all(&scratch).unwrap();
-            scratch
+        let (second, label) = match destination {
+            OtherRepo => (checkout("beta"), "github.com/acme/beta".to_owned()),
+            Scratch => {
+                let scratch = sandbox.dir.path().join("scratch");
+                fs::create_dir_all(&scratch).unwrap();
+                let label = scratch.display().to_string();
+                (scratch, label)
+            }
+            RemovedCheckout => {
+                let src = alpha.join("src");
+                fs::create_dir_all(&src).unwrap();
+                fs::rename(&alpha, sandbox.dir.path().join("moved")).unwrap();
+                (src, "github.com/acme/alpha".to_owned())
+            }
         };
-        let label = if second_is_repo {
-            "github.com/acme/beta".to_owned()
-        } else {
-            beta.display().to_string()
-        };
+        let mut expected =
+            std::collections::BTreeMap::from([("github.com/acme/alpha".to_owned(), 3200)]);
+        *expected.entry(label).or_default() += 5500;
         let rollout = sandbox.place(
             "codex/multi-turn.jsonl",
             ".codex/sessions/2026/04/20/rollout-2026-04-20T02-00-00-sess_multi_1.jsonl",
@@ -387,7 +401,7 @@ fn codex_tasks_keep_their_own_repositories_on_import_and_replay() {
             }
             if row["payload"].get("cwd").is_some() {
                 let repo = if row["payload"]["turn_id"] == "turn_multi_2" {
-                    &beta
+                    &second
                 } else {
                     &alpha
                 };
@@ -414,13 +428,7 @@ fn codex_tasks_keep_their_own_repositories_on_import_and_replay() {
                 .into_iter()
                 .map(|row| (row.label, row.total_tokens))
                 .collect();
-            assert_eq!(
-                totals,
-                std::collections::BTreeMap::from([
-                    ("github.com/acme/alpha".to_owned(), 3200),
-                    (label.clone(), 5500),
-                ])
-            );
+            assert_eq!(totals, expected);
         };
         let mut ledger = sandbox.ledger();
         assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 2);
