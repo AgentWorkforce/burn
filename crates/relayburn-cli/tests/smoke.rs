@@ -1244,6 +1244,10 @@ fn hotspots_findings_read_user_and_project_claude_settings() {
             .join("\n")
     };
     assert!(static_bloat_title(&[]).contains("80,000 chars"));
+    assert_eq!(
+        static_bloat_title(&["--since", ""]),
+        static_bloat_title(&[])
+    );
     settings(&project, "120000");
     assert!(static_bloat_title(&[]).contains("120,000 chars"));
 

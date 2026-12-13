@@ -487,7 +487,7 @@ fn attribute_session(
         riding_active.append(&mut pending_initial);
         pending_sized = sized_projects.contains(charge::project(turn));
         for tc in &turn.tool_calls {
-            let size_tokens = size_by_tool_use_id.get(&tc.id).copied().unwrap_or(0);
+            let size_tokens = size_by_tool_use_id.get(&tc.id).copied();
             // For Agent / Task spawns, identify the *spawned* subagent. The
             // spawning tool call's own input carries `subagent_type`, which
             // the reader's `pickTarget` resolves into `tc.target`.
@@ -512,8 +512,8 @@ fn attribute_session(
                 project: turn.project.clone(),
                 project_key: turn.project_key.clone(),
                 subagent_type,
-                result_tokens: size_tokens,
-                result_bytes_estimated: pending_sized,
+                result_tokens: size_tokens.unwrap_or_default(),
+                result_bytes_estimated: size_tokens.is_some(),
                 output_bytes: bytes_entry.output_bytes,
                 output_truncated: bytes_entry.output_truncated,
                 initial_cost: 0.0,

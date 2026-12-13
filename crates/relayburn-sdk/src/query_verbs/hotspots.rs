@@ -375,7 +375,7 @@ fn uses_claude_settings(turns: &[TurnRecord], opts: &HotspotsOptions) -> bool {
         return turns.iter().any(|t| t.source == SourceKind::ClaudeCode);
     }
     opts.session.is_none()
-        && opts.since.is_none()
+        && opts.since.as_deref().is_none_or(str::is_empty)
         && opts.project.is_none()
         && normalize_provider_filter(opts.provider.clone()).is_none()
         && opts.workflow.is_none()
