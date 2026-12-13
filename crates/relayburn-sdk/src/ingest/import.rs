@@ -174,10 +174,7 @@ fn import_one(
         ledger.rewrite_turns(&records.turns, &records.inferences())?;
     }
     if !billing.billed.is_empty() {
-        ledger.refresh_projects(
-            &records.turns,
-            crate::source::canonical_project(&evidence.session),
-        )?;
+        ledger.refresh_projects(project_updates(&records, &evidence.session))?;
     }
     let mut report = IngestReport {
         scanned_sessions: 1,
@@ -190,6 +187,18 @@ fn import_one(
     }
     append_derived(ledger, &records)?;
     Ok((report, records.pending))
+}
+
+/// Only reconsider main turns when we have captured project evidence.
+/// A folded child can also inherit its parent's path without a remote.
+fn project_updates<'a>(
+    records: &'a SessionRecords,
+    session: &ai_hist::CatalogSession,
+) -> impl Iterator<Item = &'a TurnRecord> {
+    let canonical = crate::source::canonical_project(session).is_some();
+    records.turns.iter().filter(move |t| {
+        canonical || (t.subagent.is_some() && (t.project_key.is_some() || t.project.is_some()))
+    })
 }
 
 /// Retire the turns a session holds that it copied from one it descends

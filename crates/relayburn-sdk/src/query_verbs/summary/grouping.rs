@@ -31,9 +31,10 @@ impl CountUnit {
     pub(crate) fn apply<'a>(self, turns: impl Iterator<Item = &'a mut TurnRecord>) {
         if self == Self::Turn {
             // An idle Codex task can be billed in segments. Give its first
-            // visible segment the count, and keep each segment's own spend.
+            // visible request-bearing segment the count. A repeated snapshot
+            // with zero requests cannot claim it from a later segment.
             let mut seen = HashSet::new();
-            for t in turns.filter(|t| t.source == SourceKind::Codex) {
+            for t in turns.filter(|t| t.source == SourceKind::Codex && t.request_count() > 0) {
                 let task = crate::source::codex_segment(&t.message_id)
                     .map_or(t.message_id.as_str(), |(id, _)| id);
                 t.request_count = Some(u64::from(seen.insert((t.session_id.as_str(), task))));

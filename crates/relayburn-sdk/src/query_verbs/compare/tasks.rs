@@ -3,6 +3,7 @@
 //! are grouped. The record count still drives the minimum-sample gate.
 
 use super::*;
+use crate::reader::classifier::RetryTracker;
 
 fn task_id(message: &str) -> &str {
     crate::source::codex_segment(message).map_or(message, |(id, _)| id)
@@ -15,13 +16,23 @@ pub(super) fn align<'a>(per: CountUnit, turns: impl Iterator<Item = &'a mut Turn
         return;
     }
     let mut first = HashMap::new();
+    let mut segments = Vec::new();
     for t in turns.filter(|t| t.source == SourceKind::Codex) {
         let key = (t.session_id.as_str(), task_id(&t.message_id));
-        let (ts, activity) = first
-            .entry(key)
-            .or_insert_with(|| (t.ts.clone(), t.activity));
-        t.ts.clone_from(ts);
-        t.activity = *activity;
+        if t.request_count() > 0 {
+            first
+                .entry(key)
+                .or_insert_with(|| (t.ts.clone(), t.activity));
+        }
+        segments.push((key, &mut t.ts, &mut t.activity));
+    }
+    // A tool-only segment can even precede the first request. Keep all
+    // evidence together before partitioning the comparison into buckets.
+    for (key, ts, activity) in segments {
+        if let Some((start, category)) = first.get(&key) {
+            ts.clone_from(start);
+            *activity = *category;
+        }
     }
 }
 
@@ -29,54 +40,57 @@ pub(super) fn align<'a>(per: CountUnit, turns: impl Iterator<Item = &'a mut Turn
 /// contributes once to the overall count. The caller has applied all
 /// scope and fidelity filters already.
 pub(super) fn count(per: CountUnit, turns: &mut [EnrichedTurn]) -> u64 {
+    if per == CountUnit::Request {
+        return turns.iter().map(|t| t.turn.request_count()).sum();
+    }
+    // Capture model participation before applying the overall denominator.
+    // Afterwards an idle segment and a counted task's continuation both
+    // have a zero count.
+    let outcomes = model_tasks(turns);
     per.apply(turns.iter_mut().map(|t| &mut t.turn));
     let total = turns.iter().map(|t| t.turn.request_count()).sum();
-    if per == CountUnit::Turn {
-        for indices in model_tasks(turns) {
-            combine_edits(turns, &indices);
-        }
+    for outcome in outcomes {
+        let Some(first) = outcome.first else {
+            continue;
+        };
+        let representative = &mut turns[first].turn;
+        representative.request_count = Some(1);
+        representative.has_edits = Some(outcome.edits);
+        representative.retries = Some(outcome.retries);
     }
     total
 }
 
-fn model_tasks(turns: &[EnrichedTurn]) -> Vec<Vec<usize>> {
-    let mut groups = HashMap::new();
-    for (index, row) in turns.iter().enumerate() {
-        let t = &row.turn;
-        if t.source == SourceKind::Codex {
-            let key = (&t.session_id, task_id(&t.message_id), &t.model);
-            groups.entry(key).or_insert_with(Vec::new).push(index);
+#[derive(Default)]
+struct ModelTask {
+    first: Option<usize>,
+    edits: bool,
+    retries: u64,
+}
+
+fn model_tasks(turns: &mut [EnrichedTurn]) -> Vec<ModelTask> {
+    let mut groups = HashMap::<_, ModelTask>::new();
+    let mut trackers = HashMap::<_, RetryTracker>::new();
+    for (index, row) in turns.iter_mut().enumerate() {
+        let t = &mut row.turn;
+        if t.source != SourceKind::Codex {
+            continue;
+        }
+        // A different model can run the check between two edits. Observe
+        // the whole task in ledger order and credit the model that re-edits.
+        let task = (t.session_id.as_str(), task_id(&t.message_id));
+        let retries = trackers.entry(task).or_default().count(&t.tool_calls);
+        let outcome = groups.entry((task, &t.model)).or_default();
+        if t.request_count() > 0 {
+            outcome.first.get_or_insert(index);
+        }
+        if t.has_edits.take() == Some(true) {
+            // Older records can report retries despite incomplete tool lists.
+            outcome.edits = true;
+            outcome.retries = outcome
+                .retries
+                .saturating_add(retries.max(t.retries.unwrap_or_default()));
         }
     }
     groups.into_values().collect()
-}
-
-fn combine_edits(turns: &mut [EnrichedTurn], indices: &[usize]) {
-    let Some((&first, rest)) = indices.split_first() else {
-        return;
-    };
-    let mut edits = false;
-    let mut retries = 0u64;
-    for &index in indices {
-        let t = &mut turns[index].turn;
-        if t.has_edits.take() == Some(true) {
-            edits = true;
-            retries = retries.saturating_add(t.retries.unwrap_or_default());
-        }
-    }
-    for &index in rest {
-        turns[index].turn.request_count = Some(0);
-    }
-    if edits && !rest.is_empty() {
-        // A retry can straddle two individually successful segments. Retain
-        // recorded retries when older records have incomplete tool lists.
-        let calls = indices
-            .iter()
-            .flat_map(|&index| &turns[index].turn.tool_calls);
-        retries = retries.max(crate::reader::classifier::retries_across(calls));
-    }
-    let task = &mut turns[first].turn;
-    task.request_count = Some(1);
-    task.has_edits = Some(edits);
-    task.retries = Some(retries);
 }

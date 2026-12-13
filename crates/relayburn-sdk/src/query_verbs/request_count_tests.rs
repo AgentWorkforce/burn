@@ -278,6 +278,78 @@ fn a_zero_request_task_adds_no_request() {
             .turn_count,
         0
     );
+    let report = grouped(
+        &handle,
+        SummaryReportOptions {
+            per: CountUnit::Turn,
+            ..Default::default()
+        },
+    );
+    assert_eq!((report.turn_count, report.turn_records), (0, 1));
+    let comparison = handle
+        .compare(CompareOptions {
+            models: vec!["gpt-5.4".into(), "gpt-5".into()],
+            per: CountUnit::Turn,
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(comparison.analyzed_turns, 0);
+    assert_eq!(comparison.totals["gpt-5.4"].turns, 0);
+}
+
+#[test]
+fn a_zero_request_segment_cannot_claim_a_resumed_tasks_count_or_bucket() {
+    use crate::reader::ActivityCategory;
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut idle = turn(SourceKind::Codex, CODEX, "t@1", "gpt-5", Some(0));
+    idle.usage = Usage::default();
+    idle.activity = Some(ActivityCategory::Exploration);
+    idle.tool_calls[0].name = "Edit".into();
+    idle.has_edits = Some(true);
+    let mut active = turn(SourceKind::Codex, CODEX, "t", "gpt-5.4", Some(2));
+    active.ts = "2026-04-24T00:00:00.000Z".into();
+    active.activity = Some(ActivityCategory::Coding);
+    active.has_edits = Some(true);
+    active.tool_calls[0].name = "Bash".into();
+    let mut retry = idle.tool_calls[0].clone();
+    retry.id = "retry".into();
+    active.tool_calls.push(retry);
+    handle.raw_mut().append_turns(&[idle, active]).unwrap();
+    let summary = grouped(
+        &handle,
+        SummaryReportOptions {
+            per: CountUnit::Turn,
+            ..Default::default()
+        },
+    );
+    assert_eq!((summary.turn_count, summary.requests), (1, 2));
+    assert_eq!(
+        summary.rows.iter().find(|r| r.turns == 1).unwrap().label,
+        "gpt-5.4"
+    );
+    let opts = || CompareOptions {
+        models: vec!["gpt-5.4".into(), "gpt-5".into()],
+        per: CountUnit::Turn,
+        since: Some("2026-04-23T00:00:00Z".into()),
+        ..Default::default()
+    };
+    let result = handle.compare(opts()).unwrap();
+    assert_eq!(result.analyzed_turns, 1);
+    assert_eq!(result.totals["gpt-5"].turns, 0);
+    assert_eq!(result.totals["gpt-5.4"].turns, 1);
+    assert_eq!(
+        result.cells.iter().find(|c| c.turns == 1).unwrap().category,
+        "coding"
+    );
+    let series = handle.compare_timeseries(opts(), 86_400).unwrap();
+    assert_eq!(series.buckets[0].result.analyzed_turns, 0);
+    let bucket = &series.buckets[1].result;
+    assert_eq!(bucket.analyzed_turns, 1);
+    assert_eq!(bucket.categories, ["coding"]);
+    let cell = bucket.cells.iter().find(|c| c.turns == 1).unwrap();
+    assert_eq!((cell.one_shot_turns, cell.median_retries), (0, Some(1.0)));
+    assert_eq!(bucket.cells.iter().map(|c| c.edit_turns).sum::<u64>(), 1);
 }
 
 #[test]
@@ -623,4 +695,44 @@ fn edit_retry_spanning_a_settlement_is_not_a_one_shot() {
         ),
         (1, 1, 0, Some(1.0))
     );
+}
+
+#[test]
+fn a_different_model_can_run_the_check_between_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ledger = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut segments = [
+        turn(SourceKind::Codex, CODEX, "t@1", "gpt-5.4", Some(1)),
+        turn(SourceKind::Codex, CODEX, "t@2", "gpt-5", Some(1)),
+        turn(SourceKind::Codex, CODEX, "t", "gpt-5.4", Some(2)),
+    ];
+    for (index, t) in segments.iter_mut().enumerate() {
+        t.ts = format!("2026-04-23T00:00:0{index}.000Z");
+        t.tool_calls[0].name = if index == 1 { "Bash" } else { "Edit" }.into();
+        t.has_edits = Some(index != 1);
+        t.retries = Some(0);
+    }
+    assert_eq!(ledger.raw_mut().append_turns(&segments).unwrap(), 3);
+    let opts = |per| CompareOptions {
+        models: vec!["gpt-5.4".into(), "gpt-5".into()],
+        per,
+        min_sample: Some(1),
+        ..Default::default()
+    };
+    let requests = ledger.compare(opts(CountUnit::Request)).unwrap();
+    let tasks = ledger.compare(opts(CountUnit::Turn)).unwrap();
+    assert_eq!((requests.analyzed_turns, tasks.analyzed_turns), (4, 1));
+    for cell in &tasks.cells {
+        assert_eq!(cell.turns, 1);
+        assert_eq!(
+            tasks.totals[&cell.model].total_cost,
+            requests.totals[&cell.model].total_cost
+        );
+        let outcome = (cell.edit_turns, cell.one_shot_turns, cell.median_retries);
+        if cell.model == "gpt-5.4" {
+            assert_eq!(outcome, (1, 0, Some(1.0)));
+        } else {
+            assert_eq!(outcome, (0, 0, None));
+        }
+    }
 }

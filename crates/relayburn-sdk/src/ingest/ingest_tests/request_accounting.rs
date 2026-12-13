@@ -8,6 +8,84 @@ use crate::reader::{build_inferences, TurnRecord};
 
 const MANY: &str = "sess_many_requests";
 
+#[test]
+fn codex_tool_only_settlements_preserve_the_task_retry() {
+    use serde_json::json;
+    let original = fs::read_to_string(fixtures_root().join("codex/multi-turn.jsonl")).unwrap();
+    let lines: Vec<_> = original.lines().collect();
+    let call = |ts, name, id, args: serde_json::Value| {
+        rollout_line(
+            ts,
+            "response_item",
+            json!({
+                "type": "function_call", "name": name, "call_id": id, "arguments": args.to_string(),
+            }),
+        )
+    };
+    let parts = [
+        lines[..3].join("\n") + "\n",
+        call("2026-04-20T02:00:01Z", "apply_patch", "edit1", json!({})),
+        token_count("2026-04-20T02:00:02Z", 1000, 400, 20),
+        call(
+            "2026-04-21T02:00:00Z",
+            "exec_command",
+            "check",
+            json!({"cmd": "git status"}),
+        ),
+        call("2026-04-21T02:00:01Z", "apply_patch", "edit2", json!({})),
+        token_count("2026-04-22T02:00:00Z", 2000, 600, 80),
+        rollout_line(
+            "2026-04-22T02:00:01Z",
+            "event_msg",
+            json!({
+                "type": "task_complete", "turn_id": "turn_multi_1"
+            }),
+        ),
+    ];
+    // Settle either before or after the retry edit, without a new usage
+    // snapshot. The outcome must match importing the completed task once.
+    for cuts in [&[7][..], &[3, 7], &[4, 7], &[3, 4, 7], &[3, 5, 7]] {
+        let sandbox = Sandbox::new();
+        let file = sandbox.place(
+            "codex/multi-turn.jsonl",
+            ".codex/sessions/2026/04/20/rollout-2026-04-20T02-00-00-sess_multi_1.jsonl",
+        );
+        let mut ledger =
+            crate::Ledger::open(crate::LedgerOpenOptions::with_home(sandbox.ledger_home()))
+                .unwrap();
+        let now = crate::util::time::parse_iso_ms("2026-04-23T02:00:00Z").unwrap();
+        for &end in cuts {
+            fs::write(&file, parts[..end].concat()).unwrap();
+            let result = ingest_all_at(ledger.raw_mut(), &sandbox.options(), now).unwrap();
+            assert_eq!(result.appended_turns, 1, "cuts {cuts:?} at {end}");
+        }
+        let opts = || crate::CompareOptions {
+            per: crate::CountUnit::Turn,
+            models: vec!["gpt-5.4".into(), "gpt-5".into()],
+            since: Some("2026-04-20T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let check = |report: &crate::CompareResult| {
+            assert_eq!(report.analyzed_turns, 1);
+            assert_eq!(report.categories.len(), 1);
+            let model = report.cells.iter().find(|c| c.turns > 0).unwrap();
+            assert_eq!(
+                (
+                    model.turns,
+                    model.edit_turns,
+                    model.one_shot_turns,
+                    model.median_retries
+                ),
+                (1, 1, 0, Some(1.0)),
+                "cuts {cuts:?}"
+            );
+        };
+        check(&ledger.compare(opts()).unwrap());
+        let series = ledger.compare_timeseries(opts(), 86_400).unwrap();
+        check(&series.buckets[0].result);
+    }
+}
+
 fn place_sessions(sandbox: &Sandbox) {
     sandbox.place(
         "codex/many-requests-one-turn.jsonl",
@@ -234,7 +312,7 @@ fn old_project_attribution_reaches_a_dormant_codex_child() {
 }
 
 #[test]
-fn project_refresh_keeps_the_effective_key_and_falls_back_to_the_session_key() {
+fn project_refresh_keeps_the_effective_key_for_delegated_turns() {
     let sandbox = Sandbox::new();
     let nested = "55555555-5555-5555-5555-555555555555";
     sandbox.place(
@@ -252,15 +330,9 @@ fn project_refresh_keeps_the_effective_key_and_falls_back_to_the_session_key() {
         .turn;
     let local = "github.com/local/work";
     let canonical = "github.com/example/root";
-    for (effective, key, expected) in [
-        (None, Some(canonical), canonical),
-        (Some(local), Some(canonical), local),
-        (Some(local), None, local),
-    ] {
-        turn.project_key = effective.map(str::to_owned);
-        ledger
-            .refresh_projects(std::slice::from_ref(&turn), key)
-            .unwrap();
+    for expected in [canonical, local] {
+        turn.project_key = Some(expected.to_owned());
+        ledger.refresh_projects(std::iter::once(&turn)).unwrap();
         let matched = ledger
             .query_turns(&Query {
                 project: Some(expected.into()),
@@ -276,88 +348,101 @@ fn project_refresh_keeps_the_effective_key_and_falls_back_to_the_session_key() {
 
 #[test]
 fn codex_tasks_keep_their_own_repositories_on_import_and_replay() {
-    let sandbox = Sandbox::new();
-    let checkout = |name: &str| {
-        let repo = sandbox.dir.path().join(name);
-        let git = repo.join(".git");
-        fs::create_dir_all(&git).unwrap();
-        fs::write(
-            git.join("config"),
-            format!("[remote \"origin\"]\nurl = git@github.com:acme/{name}.git\n"),
-        )
-        .unwrap();
-        repo
-    };
-    let alpha = checkout("alpha");
-    let beta = checkout("beta");
-    let rollout = sandbox.place(
-        "codex/multi-turn.jsonl",
-        ".codex/sessions/2026/04/20/rollout-2026-04-20T02-00-00-sess_multi_1.jsonl",
-    );
-    let mut lines = String::new();
-    for line in fs::read_to_string(&rollout).unwrap().lines() {
-        let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
-        if row["type"] == "session_meta" {
-            row["payload"]["git"] =
-                serde_json::json!({"repository_url": "git@github.com:acme/alpha.git"});
-        }
-        if row["payload"].get("cwd").is_some() {
-            let repo = if row["payload"]["turn_id"] == "turn_multi_2" {
-                &beta
-            } else {
-                &alpha
-            };
-            row["payload"]["cwd"] = serde_json::json!(repo);
-        }
-        lines.push_str(&row.to_string());
-        lines.push('\n');
-    }
-    fs::write(rollout, lines).unwrap();
-
-    let check = || {
-        let crate::SummaryReport::Grouped(report) =
-            crate::summary_report(crate::SummaryReportOptions {
-                ledger_home: Some(sandbox.ledger_home()),
-                mode: crate::SummaryReportMode::ByProject,
-                ..Default::default()
-            })
-            .unwrap()
-        else {
-            panic!("expected a grouped project report")
+    for second_is_repo in [true, false] {
+        let sandbox = Sandbox::new();
+        let checkout = |name: &str| {
+            let repo = sandbox.dir.path().join(name);
+            let git = repo.join(".git");
+            fs::create_dir_all(&git).unwrap();
+            fs::write(
+                git.join("config"),
+                format!("[remote \"origin\"]\nurl = git@github.com:acme/{name}.git\n"),
+            )
+            .unwrap();
+            repo
         };
-        let totals: std::collections::BTreeMap<_, _> = report
-            .rows
-            .into_iter()
-            .map(|row| (row.label, row.total_tokens))
-            .collect();
-        assert_eq!(
-            totals,
-            std::collections::BTreeMap::from([
-                ("github.com/acme/alpha".to_owned(), 3200),
-                ("github.com/acme/beta".to_owned(), 5500),
-            ])
+        let alpha = checkout("alpha");
+        let beta = if second_is_repo {
+            checkout("beta")
+        } else {
+            let scratch = sandbox.dir.path().join("scratch");
+            fs::create_dir_all(&scratch).unwrap();
+            scratch
+        };
+        let label = if second_is_repo {
+            "github.com/acme/beta".to_owned()
+        } else {
+            beta.display().to_string()
+        };
+        let rollout = sandbox.place(
+            "codex/multi-turn.jsonl",
+            ".codex/sessions/2026/04/20/rollout-2026-04-20T02-00-00-sess_multi_1.jsonl",
         );
-    };
-    let mut ledger = sandbox.ledger();
-    assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 2);
-    check();
+        let mut lines = String::new();
+        for line in fs::read_to_string(&rollout).unwrap().lines() {
+            let mut row: serde_json::Value = serde_json::from_str(line).unwrap();
+            if row["type"] == "session_meta" {
+                row["payload"]["git"] =
+                    serde_json::json!({"repository_url": "git@github.com:acme/alpha.git"});
+            }
+            if row["payload"].get("cwd").is_some() {
+                let repo = if row["payload"]["turn_id"] == "turn_multi_2" {
+                    &beta
+                } else {
+                    &alpha
+                };
+                row["payload"]["cwd"] = serde_json::json!(repo);
+            }
+            lines.push_str(&row.to_string());
+            lines.push('\n');
+        }
+        fs::write(rollout, lines).unwrap();
 
-    // Simulate a ledger that used the session remote for every task.
-    connection(&sandbox)
-        .execute_batch(
-            "UPDATE turns SET project_key = 'github.com/acme/alpha',
+        let check = || {
+            let crate::SummaryReport::Grouped(report) =
+                crate::summary_report(crate::SummaryReportOptions {
+                    ledger_home: Some(sandbox.ledger_home()),
+                    mode: crate::SummaryReportMode::ByProject,
+                    ..Default::default()
+                })
+                .unwrap()
+            else {
+                panic!("expected a grouped project report")
+            };
+            let totals: std::collections::BTreeMap<_, _> = report
+                .rows
+                .into_iter()
+                .map(|row| (row.label, row.total_tokens))
+                .collect();
+            assert_eq!(
+                totals,
+                std::collections::BTreeMap::from([
+                    ("github.com/acme/alpha".to_owned(), 3200),
+                    (label.clone(), 5500),
+                ])
+            );
+        };
+        let mut ledger = sandbox.ledger();
+        assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 2);
+        check();
+
+        // Simulate a ledger that used the session remote for every task.
+        connection(&sandbox)
+            .execute_batch(
+                "UPDATE turns SET project_key = 'github.com/acme/alpha',
             record_json = json_set(record_json, '$.projectKey', 'github.com/acme/alpha')",
-        )
-        .unwrap();
-    let mut cursors: serde_json::Value =
-        serde_json::from_str(&ledger.read_cursors().unwrap()).unwrap();
-    cursors
-        .as_object_mut()
-        .unwrap()
-        .remove("sourcesAndProjectsImported");
-    ledger.write_cursors(&cursors.to_string()).unwrap();
-    let replay = sandbox.ingest(&mut ledger);
-    assert_eq!(replay.scanned_sessions, 1);
-    assert_eq!(replay.appended_turns, 0);
-    check();
+            )
+            .unwrap();
+        let mut cursors: serde_json::Value =
+            serde_json::from_str(&ledger.read_cursors().unwrap()).unwrap();
+        cursors
+            .as_object_mut()
+            .unwrap()
+            .remove("sourcesAndProjectsImported");
+        ledger.write_cursors(&cursors.to_string()).unwrap();
+        let replay = sandbox.ingest(&mut ledger);
+        assert_eq!(replay.scanned_sessions, 1);
+        assert_eq!(replay.appended_turns, 0);
+        check();
+    }
 }

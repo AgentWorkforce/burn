@@ -4,21 +4,14 @@ use super::{params, touch_last_write, Result, TurnRecord, WriteOrigin};
 use crate::ledger::Ledger;
 
 impl Ledger {
-    /// Correct held rows when the store supplies a canonical project.
-    /// The project is absent from the content fingerprint. Only patch the
-    /// two project fields, preserving historical spend and all other evidence.
-    pub(crate) fn refresh_projects(
+    /// Apply the effective project of each selected turn, including a
+    /// cleared key after switching to a scratch directory. The project
+    /// is absent from the content fingerprint. Preserve historical spend.
+    pub(crate) fn refresh_projects<'a>(
         &mut self,
-        turns: &[TurnRecord],
-        canonical: Option<&str>,
+        turns: impl Iterator<Item = &'a TurnRecord>,
     ) -> Result<()> {
-        let mut candidates = turns
-            .iter()
-            .filter(|t| {
-                canonical.is_some()
-                    || (t.subagent.is_some() && (t.project_key.is_some() || t.project.is_some()))
-            })
-            .peekable();
+        let mut candidates = turns.peekable();
         if candidates.peek().is_none() {
             return Ok(());
         }
@@ -39,7 +32,7 @@ impl Ledger {
                     turn.project,
                     // Mapping has already resolved task-specific checkouts
                     // and inherited keys. Replay must retain that decision.
-                    turn.project_key.as_deref().or(canonical),
+                    turn.project_key,
                     turn.source.wire_str(),
                     turn.session_id,
                     turn.message_id

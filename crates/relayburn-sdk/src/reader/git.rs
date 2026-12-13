@@ -87,6 +87,18 @@ fn resolve_uncached(cwd: &str) -> ResolvedProject {
     }
 }
 
+/// A captured remote follows the checkout across subdirectories and
+/// linked worktrees, even if the remote has since changed or disappeared.
+pub(crate) fn same_checkout(start: &str, current: &str) -> bool {
+    let (start, current) = (Path::new(start), Path::new(current));
+    if start == current {
+        return true;
+    }
+    // A worktree's commondir typically ends in a relative "../..".
+    let common = |dir| find_git_dir(dir).map(|path| path.canonicalize().unwrap_or(path));
+    common(start).is_some_and(|git| common(current) == Some(git))
+}
+
 fn find_git_dir(start: &Path) -> Option<PathBuf> {
     let mut dir: PathBuf = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
     for _ in 0..100 {
@@ -393,6 +405,10 @@ mod tests {
         )
         .unwrap();
 
+        assert!(same_checkout(
+            &root.path().join("main").to_string_lossy(),
+            &worktree.to_string_lossy()
+        ));
         let got = resolver.resolve(&worktree.to_string_lossy());
         assert_eq!(got.project_key.as_deref(), Some("github.com/foo/bar"));
     }

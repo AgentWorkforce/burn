@@ -363,18 +363,55 @@ fn captured_project_survives_local_remote_changes() {
     .unwrap();
     let cwd = dir.path().display().to_string();
     root.session.cwd = Some(cwd.clone());
-    for message in &mut root.messages {
-        message.cwd = Some(cwd.clone());
-    }
+    let nested = dir.path().join("src");
+    std::fs::create_dir(&nested).unwrap();
+    let nested = nested.display().to_string();
     root.session.project_key = Some("github.com/example/root".into());
-    for (method, expected) in [
-        ("remote", "github.com/example/root"),
-        ("inherited", "github.com/example/root"),
-        ("path", "github.com/local/other"),
-    ] {
-        root.session.project_key_method = Some(method.into());
-        let records = records_from_evidence(&root, &Billing::settled());
-        assert_eq!(records.turns[0].project_key.as_deref(), Some(expected));
-        assert_eq!(records.turns[0].project.as_deref(), Some(cwd.as_str()));
+    for working_dir in [cwd, nested] {
+        for message in &mut root.messages {
+            message.cwd = Some(working_dir.clone());
+        }
+        for (method, expected) in [
+            ("remote", "github.com/example/root"),
+            ("inherited", "github.com/example/root"),
+            ("path", "github.com/local/other"),
+        ] {
+            root.session.project_key_method = Some(method.into());
+            let records = records_from_evidence(&root, &Billing::settled());
+            assert_eq!(records.turns[0].project_key.as_deref(), Some(expected));
+            assert_eq!(
+                records.turns[0].project.as_deref(),
+                Some(working_dir.as_str())
+            );
+        }
     }
+
+    // A checkout with no remaining origin still has a shared Git directory.
+    let detached = tempfile::tempdir().unwrap();
+    std::fs::create_dir(detached.path().join(".git")).unwrap();
+    let path = detached.path().display().to_string();
+    root.session.cwd = Some(path.clone());
+    root.session.project_key_method = Some("remote".into());
+    for current in [format!("{path}/"), format!("{path}/src")] {
+        for message in &mut root.messages {
+            message.cwd = Some(current.clone());
+        }
+        let records = records_from_evidence(&root, &Billing::settled());
+        assert_eq!(records.turns[0].project_key, root.session.project_key);
+    }
+
+    // Some stores only expose the working directory on messages.
+    root.session.cwd = None;
+    root.session.project_key_method = Some("remote".into());
+    let last = root
+        .messages
+        .iter_mut()
+        .rev()
+        .find(|m| m.role == ai_hist::Role::Assistant)
+        .unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    last.cwd = Some(scratch.path().display().to_string());
+    let records = records_from_evidence(&root, &Billing::settled());
+    assert_eq!(records.turns[0].project_key, root.session.project_key);
+    assert_eq!(records.turns[1].project_key, None);
 }

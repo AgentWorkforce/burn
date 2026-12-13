@@ -47,14 +47,18 @@ pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> 
     let mut records = records_for_source(ev, billing);
     if let Some(key) = canonical_project(&ev.session) {
         let inherited = ev.session.project_key_method.as_deref() == Some("inherited");
+        // Some catalogs leave cwd on individual messages only.
+        let start = ev
+            .session
+            .cwd
+            .clone()
+            .or_else(|| records.turns.iter().find_map(|t| t.project.clone()));
         for turn in &mut records.turns {
-            // A delegated session belongs to its parent. A captured remote
-            // describes the starting checkout, but a task may switch repos.
-            let changed_cwd = matches!(
-                (&turn.project, &ev.session.cwd),
-                (Some(project), Some(cwd)) if std::path::Path::new(project) != std::path::Path::new(cwd)
-            );
-            if inherited || !changed_cwd || turn.project_key.is_none() {
+            let switched = match (&start, &turn.project) {
+                (Some(a), Some(b)) => !crate::reader::git::same_checkout(a, b),
+                _ => false,
+            };
+            if inherited || !switched {
                 turn.project_key = Some(key.to_owned());
             }
         }
@@ -63,12 +67,10 @@ pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> 
 }
 
 pub(crate) fn canonical_project(session: &ai_hist::CatalogSession) -> Option<&str> {
-    session.project_key.as_deref().filter(|_| {
-        matches!(
-            session.project_key_method.as_deref(),
-            Some("inherited" | "remote")
-        )
-    })
+    match session.project_key_method.as_deref() {
+        Some("inherited" | "remote") => session.project_key.as_deref(),
+        _ => None,
+    }
 }
 
 fn records_for_source(ev: &SessionEvidence, billing: &Billing) -> SessionRecords {
