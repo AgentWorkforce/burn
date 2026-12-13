@@ -387,3 +387,19 @@ fn refused_attribution_group_reports_zeroed_totals_and_fidelity() {
     assert_eq!(r.refused, Some(true));
     assert_eq!(r.refusal_reason.as_deref(), Some("too sparse"));
 }
+
+#[test]
+fn empty_provider_lists_keep_standalone_settings_checks() {
+    for provider in [None, Some(Vec::new()), Some(vec!["  ".to_owned()])] {
+        let opts = HotspotsOptions {
+            provider,
+            ..Default::default()
+        };
+        assert!(uses_claude_settings(&[], &opts));
+    }
+    let scoped = HotspotsOptions {
+        provider: Some(vec!["cursor".into()]),
+        ..Default::default()
+    };
+    assert!(!uses_claude_settings(&[], &scoped));
+}

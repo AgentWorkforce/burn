@@ -47,7 +47,7 @@ rust_roots = [
 ]
 
 [baseline]
-coverage_min_pct = 91.3
+coverage_min_pct = 91.4
 
 [baseline.file_loc]
 "crates/relayburn-cli/src/commands/compare.rs" = 684

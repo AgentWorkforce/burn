@@ -377,7 +377,7 @@ fn uses_claude_settings(turns: &[TurnRecord], opts: &HotspotsOptions) -> bool {
     opts.session.is_none()
         && opts.since.is_none()
         && opts.project.is_none()
-        && opts.provider.is_none()
+        && normalize_provider_filter(opts.provider.clone()).is_none()
         && opts.workflow.is_none()
 }
 

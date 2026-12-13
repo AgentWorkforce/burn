@@ -28,7 +28,9 @@ impl Billing {
             .messages
             .iter()
             .filter_map(|m| serde_json::from_str::<Value>(m.raw_usage()?).ok())
-            .any(|raw| raw.get("context_total_tokens").is_some() && !in_window(&raw, &measured));
+            .any(|raw| {
+                raw["context_total_tokens"].as_u64().is_some() && !in_window(&raw, &measured)
+            });
         if !ambiguous {
             return false;
         }
@@ -102,7 +104,7 @@ fn covered_grok_turn(raw: &Value, measured: &BTreeSet<i64>, billing: &Billing) -
         let prior = serde_json::json!({ "usage": previous });
         return matches!(ai_hist::normalize_usage("grok", &prior), Ok(Some(_)));
     }
-    if raw.get("context_total_tokens").is_none() {
+    if raw["context_total_tokens"].as_u64().is_none() {
         return false;
     }
     if billing.grok_covered {
@@ -122,6 +124,38 @@ fn in_window(raw: &Value, measured: &BTreeSet<i64>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_measured_context_counters_can_reconcile() {
+        use serde_json::json;
+        let measured = BTreeSet::from([1000]);
+        for counter in [
+            Value::Null,
+            json!(-1),
+            json!("100"),
+            json!(true),
+            json!(1.5),
+            json!({}),
+            json!(0),
+            json!(90000),
+        ] {
+            let raw = json!({
+                "source": "updates.jsonl", "context_total_tokens": counter,
+                "turn_start_ms": 900, "turn_end_ms": 1100,
+            });
+            for grok_covered in [false, true] {
+                let billing = Billing {
+                    grok_covered,
+                    ..Default::default()
+                };
+                assert_eq!(
+                    covered_grok_turn(&raw, &measured, &billing),
+                    counter == 0 || counter == 90000,
+                    "{raw}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn malformed_grok_breakdowns_do_not_suppress_a_request() {
         use serde_json::json;
