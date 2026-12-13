@@ -186,8 +186,9 @@ impl Snapshot {
                 [],
             )?;
         }
-        self.restore_stamps(tx)?;
         writer::append_turns(tx, &self.turns)?;
+        // Range selectors must resolve against the replacement turn order.
+        self.restore_stamps(tx)?;
         writer::append_user_turns(tx, &self.user_turns)?;
         writer::append_tool_result_events(tx, &self.tool_results)?;
         writer::append_relationships(tx, &self.relationships)?;
@@ -204,7 +205,7 @@ impl Snapshot {
                 .extend(existing.iter().filter_map(writer::synthesize_relationship));
         }
         self.stamps.dedup();
-        for stamp in missing_stamps(&existing, &self.stamps) {
+        for stamp in missing_stamps(tx, &existing, &self.stamps)? {
             writer::insert_stamp(tx, stamp)?;
             self.relationships
                 .extend(writer::synthesize_relationship(stamp));
@@ -216,7 +217,11 @@ impl Snapshot {
 /// Reuse saved occurrences in fold order. Once a stamp is appended, any
 /// subsequent override of the same tag must follow it, even when an older
 /// copy exists. Independent sessions and tags can still reuse their rows.
-fn missing_stamps<'a>(existing: &[Stamp], incoming: &'a [Stamp]) -> Vec<&'a Stamp> {
+fn missing_stamps<'a>(
+    tx: &Transaction<'_>,
+    existing: &[Stamp],
+    incoming: &'a [Stamp],
+) -> Result<Vec<&'a Stamp>> {
     let mut saved = HashMap::<&Stamp, Vec<usize>>::new();
     for (index, stamp) in existing.iter().enumerate().rev() {
         saved.entry(stamp).or_default().push(index);
@@ -225,34 +230,44 @@ fn missing_stamps<'a>(existing: &[Stamp], incoming: &'a [Stamp]) -> Vec<&'a Stam
     let mut missing = Vec::new();
     for stamp in incoming {
         let prior = ordered.entry(&stamp.ts).or_default();
-        let matched = saved.get_mut(stamp).and_then(|positions| {
-            let lower_bound = prior
-                .iter()
-                .filter(|(earlier, _)| can_override(earlier, stamp))
-                .map(|(_, index)| *index)
-                .max()
-                .unwrap_or_default();
-            // Each index appears in one stack and is popped at most once.
-            std::iter::from_fn(|| positions.pop()).find(|i| (lower_bound..).contains(i))
-        });
+        let matched = match saved.get_mut(stamp) {
+            Some(positions) => saved_position(tx, stamp, positions, prior)?,
+            None => None,
+        };
         if matched.is_none() {
             missing.push(stamp);
         }
         // A new row follows every saved row.
         prior.push((stamp, matched.unwrap_or(existing.len())));
     }
-    missing
+    Ok(missing)
 }
 
-/// Missing bounds and ranges can overlap. Only skip an ordering constraint
-/// when the selectors or the tag keys prove the writes are independent.
-fn can_override(a: &Stamp, b: &Stamp) -> bool {
-    let compatible = |x: &Option<String>, y: &Option<String>| {
-        x.as_ref().zip(y.as_ref()).is_none_or(|(x, y)| x == y)
-    };
-    compatible(&a.selector.session_id, &b.selector.session_id)
-        && compatible(&a.selector.message_id, &b.selector.message_id)
-        && a.enrichment.keys().any(|k| b.enrichment.contains_key(k))
+/// Each saved position can be consumed once. Only a write that would
+/// move past a conflicting tag needs a selector intersection check.
+fn saved_position(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    positions: &mut Vec<usize>,
+    prior: &[(&Stamp, usize)],
+) -> Result<Option<usize>> {
+    'candidate: while let Some(index) = positions.pop() {
+        for &(earlier, bound) in prior {
+            if (bound..).contains(&index) {
+                continue;
+            }
+            if earlier
+                .enrichment
+                .keys()
+                .any(|k| stamp.enrichment.contains_key(k))
+                && crate::ledger::stamp::share_turn(tx, earlier, stamp)?
+            {
+                continue 'candidate;
+            }
+        }
+        return Ok(Some(index));
+    }
+    Ok(None)
 }
 
 fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {

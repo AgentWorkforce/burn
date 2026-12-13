@@ -371,6 +371,61 @@ fn new_stamp_in_another_session_preserves_a_live_override() {
 }
 
 #[test]
+fn a_stamps_only_restore_preserves_order_until_the_session_is_ingested() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let b = STAMP.replace("child", "B");
+    let a = STAMP
+        .replace("child", "A")
+        .replace(r#""sessionId":"a""#, r#""messageId":"one""#);
+    fs::write(home.join("ledger.jsonl"), &b).unwrap();
+    drop(open(home).unwrap());
+    newer_snapshot(home, format!("{a}\n{b}"));
+    let mut ledger = open(home).unwrap();
+    let envelope: serde_json::Value =
+        serde_json::from_str(&turn_envelope_line("a", "one", 1)).unwrap();
+    let turn = serde_json::from_value(envelope["record"].clone()).unwrap();
+    ledger.append_turns(&[turn]).unwrap();
+    let rows = ledger.query_turns(&Query::default()).unwrap();
+    assert_eq!(rows[0].enrichment["agentId"], "B");
+}
+
+#[test]
+fn snapshot_order_only_supersedes_live_tags_on_overlapping_message_ranges() {
+    let turns = format!(
+        "{}\n{}",
+        turn_envelope_line("a", "one", 1),
+        turn_envelope_line("a", "two", 2)
+    );
+    let stamp = |role: &str, from: &str, to: &str| {
+        serde_json::json!({
+            "kind": "stamp", "ts": "2025-01-02T00:00:00Z",
+            "selector": {"sessionId":"a","range":{"fromMessageId":from,"toMessageId":to}},
+            "enrichment":{"role":role}
+        })
+        .to_string()
+    };
+    for (end, expected) in [("one", "C"), ("two", "B")] {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path();
+        let a = stamp("A", "one", end);
+        let b = stamp("B", "two", "two");
+        let c = serde_json::from_str(&stamp("C", "two", "two")).unwrap();
+        fs::write(home.join("ledger.jsonl"), format!("{turns}\n{b}")).unwrap();
+        let mut ledger = open(home).unwrap();
+        ledger.append_stamp(&c).unwrap();
+        drop(ledger);
+        for _ in 0..2 {
+            newer_snapshot(home, format!("{turns}\n{a}\n{b}"));
+            let ledger = open(home).unwrap();
+            let rows = ledger.query_turns(&Query::default()).unwrap();
+            assert_eq!(rows[0].enrichment["role"], "A");
+            assert_eq!(rows[1].enrichment["role"], expected);
+        }
+    }
+}
+
+#[test]
 fn initial_legacy_import_salvages_valid_records_and_normalizes_old_tool_events() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();

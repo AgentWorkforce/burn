@@ -186,6 +186,68 @@ impl ResolvedStamp {
     }
 }
 
+/// Use the same endpoint resolution and inclusive filters as a ledger read.
+/// An identical selector also needs stable order on a stamps-only restore,
+/// before its turns are available.
+pub(super) fn share_turn(
+    conn: &rusqlite::Connection,
+    a: &Stamp,
+    b: &Stamp,
+) -> rusqlite::Result<bool> {
+    if a.selector == b.selector {
+        return Ok(true);
+    }
+    let compatible = |x: &Option<String>, y: &Option<String>| {
+        x.as_ref().zip(y.as_ref()).is_none_or(|(x, y)| x == y)
+    };
+    if !compatible(&a.selector.session_id, &b.selector.session_id)
+        || !compatible(&a.selector.message_id, &b.selector.message_id)
+    {
+        return Ok(false);
+    }
+    let session = a
+        .selector
+        .session_id
+        .as_ref()
+        .or(b.selector.session_id.as_ref());
+    // A stamps-only backup can be restored before its session. Preserve
+    // file order until there are turns on which to resolve the selectors.
+    if conn.query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM turns WHERE ?1 IS NULL OR session_id = ?1)",
+        [session],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Ok(true);
+    }
+    let pair = ResolvedStamp::prepare(conn, vec![a.clone(), b.clone()])?;
+    let [left, right] = pair.as_slice() else {
+        return Ok(false);
+    };
+    // One message span is enough to bound the SQL scan. Check the full
+    // intersection (including source, session and timestamps) on each row.
+    let bounds = left
+        .span
+        .as_ref()
+        .or(right.span.as_ref())
+        .map(|span| span.rows.clone())
+        .unwrap_or(i64::MIN..=i64::MAX);
+    let mut stmt = conn.prepare_cached(
+        "SELECT rowid, record_json FROM turns WHERE rowid BETWEEN ?1 AND ?2
+         AND (?3 IS NULL OR session_id = ?3)",
+    )?;
+    let mut rows = stmt.query(rusqlite::params![bounds.start(), bounds.end(), session])?;
+    while let Some(row) = rows.next()? {
+        let rowid = row.get(0)?;
+        let Ok(turn) = serde_json::from_str(&row.get::<_, String>(1)?) else {
+            continue;
+        };
+        if left.matches(&turn, rowid) && right.matches(&turn, rowid) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Check the remaining selector constraints after resolving message bounds.
 ///
 /// Mirrors the TS `stampMatches` so cross-tree readers fold stamps
