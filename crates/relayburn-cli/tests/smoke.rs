@@ -1215,7 +1215,7 @@ fn hotspots_findings_read_user_and_project_claude_settings() {
     };
     settings(&home, "80000");
     std::fs::create_dir_all(&project).expect("create project");
-    let static_bloat_title = || -> String {
+    let static_bloat_title = |filters: &[&str]| -> String {
         let output = burn()
             .current_dir(&project)
             .env("HOME", &home)
@@ -1227,6 +1227,7 @@ fn hotspots_findings_read_user_and_project_claude_settings() {
                 "--findings",
                 "--json",
             ])
+            .args(filters)
             .assert()
             .success()
             .get_output()
@@ -1242,7 +1243,19 @@ fn hotspots_findings_read_user_and_project_claude_settings() {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    assert!(static_bloat_title().contains("80,000 chars"));
+    assert!(static_bloat_title(&[]).contains("80,000 chars"));
     settings(&project, "120000");
-    assert!(static_bloat_title().contains("120,000 chars"));
+    assert!(static_bloat_title(&[]).contains("120,000 chars"));
+
+    // A selected non-Claude session has no reason to use these settings.
+    seed_one_turn(&tmp.path().join("ledger"));
+    for filters in [
+        ["--session", "stale-session"],
+        ["--provider", "openai"],
+        ["--provider", "cursor"],
+        ["--session", "nonexistent"],
+        ["--since", "2099-12-12T10:00:00Z"],
+    ] {
+        assert!(static_bloat_title(&filters).is_empty(), "{filters:?}");
+    }
 }

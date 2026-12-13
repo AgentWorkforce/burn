@@ -240,14 +240,7 @@ impl LedgerHandle {
                     .sum();
                 let report = match charges.remove(&project) {
                     Some(result) => compute::attribution_report(&group, None, || result),
-                    None => self.hotspots_slice(
-                        &group,
-                        &q,
-                        &pricing,
-                        context_ratio,
-                        opts.group_by,
-                        opts.patterns.clone(),
-                    )?,
+                    None => self.hotspots_slice(&group, &q, &pricing, context_ratio, &opts)?,
                 };
                 rows.push(HotspotsProject {
                     project,
@@ -262,14 +255,7 @@ impl LedgerHandle {
             rows.sort_by_key(|r| std::cmp::Reverse(r.total_tokens));
             return Ok(HotspotsResult::Project { rows });
         }
-        self.hotspots_slice(
-            &turns,
-            &q,
-            &pricing,
-            context_ratio,
-            opts.group_by,
-            opts.patterns,
-        )
+        self.hotspots_slice(&turns, &q, &pricing, context_ratio, &opts)
     }
 
     fn hotspots_slice(
@@ -278,9 +264,10 @@ impl LedgerHandle {
         q: &Query,
         pricing: &PricingTable,
         context_ratio: ContextOutputRatioConfig,
-        group_by: Option<HotspotsGroupBy>,
-        patterns: Option<Vec<String>>,
+        opts: &HotspotsOptions,
     ) -> Result<HotspotsResult> {
+        let group_by = opts.group_by;
+        let patterns = opts.patterns.clone();
         let (mut user_turns, mut tool_result_events) =
             slice_side_records(self, turns, q.since.as_deref())?;
         if group_by == Some(HotspotsGroupBy::Project) || q.project.is_some() {
@@ -307,16 +294,17 @@ impl LedgerHandle {
         } else {
             None
         };
-        let settings = if !wanted.contains("tool-output-bloat") {
-            Vec::new()
-        } else if group_by == Some(HotspotsGroupBy::Project) {
-            project_settings(turns)
-        } else {
-            claude_settings(
-                &crate::util::home_dir(),
-                &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
-            )
-        };
+        let settings =
+            if !wanted.contains("tool-output-bloat") || !uses_claude_settings(turns, opts) {
+                Vec::new()
+            } else if group_by == Some(HotspotsGroupBy::Project) {
+                project_settings(turns)
+            } else {
+                claude_settings(
+                    &crate::util::home_dir(),
+                    &std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+                )
+            };
         let detections = detect_hotspots(
             turns,
             &side,
@@ -378,6 +366,19 @@ fn slice_side_records(
         tool_result_events.extend(handle.inner.query_tool_result_events(&q)?);
     }
     Ok((user_turns, tool_result_events))
+}
+
+/// Retain the standalone configuration check on an empty ledger.
+/// A scoped report needs evidence from the harness using the settings.
+fn uses_claude_settings(turns: &[TurnRecord], opts: &HotspotsOptions) -> bool {
+    if !turns.is_empty() {
+        return turns.iter().any(|t| t.source == SourceKind::ClaudeCode);
+    }
+    opts.session.is_none()
+        && opts.since.is_none()
+        && opts.project.is_none()
+        && opts.provider.is_none()
+        && opts.workflow.is_none()
 }
 
 /// One project key may group multiple checkouts with different settings.
