@@ -117,7 +117,7 @@ pub fn cost_for_turn(turn: &TurnRecord, pricing: &PricingTable) -> Option<CostBr
     {
         return None;
     }
-    if superseded || has_measured_zero_usage(turn) {
+    if superseded || has_known_zero_usage(turn) {
         // Measured zero tokens cost $0 under any tariff, so the cost is known
         // even for models without one (e.g. Claude Code's `<synthetic>`
         // messages). Zero usage the reader did not measure stays unknown.
@@ -142,12 +142,16 @@ pub fn cost_for_turn(turn: &TurnRecord, pricing: &PricingTable) -> Option<CostBr
     cost_for_usage(&turn.usage, &turn.model, pricing, opts)
 }
 
-fn has_measured_zero_usage(turn: &TurnRecord) -> bool {
+fn has_known_zero_usage(turn: &TurnRecord) -> bool {
+    // An idle Codex segment has no bill. A resumed segment whose count
+    // was projected to zero can still carry tokens that must be priced.
+    let idle = turn.source == SourceKind::Codex && turn.request_count == Some(0);
     turn.usage == Usage::default()
-        && turn
-            .fidelity
-            .as_ref()
-            .is_some_and(|f| f.coverage.has_per_turn_usage())
+        && (idle
+            || turn
+                .fidelity
+                .as_ref()
+                .is_some_and(|f| f.coverage.has_per_turn_usage()))
 }
 
 /// Total USD cost of a single turn, treating an unpriced turn as `$0`.

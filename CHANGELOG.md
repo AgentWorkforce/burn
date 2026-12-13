@@ -16,7 +16,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Added
 
-- Cursor and Grok CLI sessions are read through relayhistory, including history already present on upgrade. Burn leaves turns with missing usage or only a context snapshot unpriced. When a Grok inference has no timestamp, Burn consults relayhistory’s coverage report before counting the chat separately.
+- Cursor and Grok CLI sessions are read through relayhistory, including history already present on upgrade. Burn leaves turns with missing usage or only a context snapshot unpriced. Burn avoids counting the same request twice when a Grok inference has no timestamp.
 - Group summaries and buckets by project or harness, group hotspots and findings by project, and use `--per turn` in summaries and comparisons to count Codex tasks. Session lists include token totals.
 - `relayburn-sdk` `price_usage` / `@relayburn/sdk` `priceUsage()` price token counts a caller already has (no session read, no ledger) with burn's tariffs and return `burn.usage-prices.v1`: per-request `costUsdMicros` (null when the cost is unknown, never zero), an unrounded per-bucket breakdown, and provenance (SDK version, SHA-256 of the bundled pricing data and of any applied override). Requests must name their `source` and reject unknown fields.
 - GitHub Copilot CLI sessions (`~/.copilot/session-state/`, or `$COPILOT_HOME`) are ingested and billed, retroactively and with no setup.
@@ -74,7 +74,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 - Unpriced sessions: hotspot attribution and instruction-overhead riding turns still count tokens, and finding text says the dollar cost is unknown instead of `$0.0000`.
 - `burn hotspots --findings` and `burn analyze` add a `cache-expiry` finding: turns that resumed after the prompt cache's 5-minute or 1-hour TTL lapsed and re-wrote the full context, priced as the extra cost over warm cache reads, with advice keyed to whether the user was idle or a tool ran past the TTL. Under `--since`, a resume at the window start is measured against the session's earlier turns.
 - CI enforces a code-quality gate (rust-oleum): complexity, file size, coverage, CRAP, dead/redundant code, and surviving mutants in PR diffs, against a shrinking grandfathered baseline in `rust-oleum.toml`.
-- CI uses rust-oleum 0.4 to track safety, API shape, lint suppressions, and seven Clippy lint groups. The line coverage floor rises from 86.1% to 90.1%. Current main measured 90.66%.
+- CI uses rust-oleum 0.4 to track safety, API shape, lint suppressions, and seven Clippy lint groups. The line coverage floor rises from 86.1% to 91.4%.
 - Timestamps everywhere (ingest, `--since`, quality outcomes, pending stamps) go through one strict ISO-8601 parser: `±HH:MM` offsets are applied rather than ignored, and out-of-range components, leap seconds, or trailing text are rejected.
 
 ## [4.1.0] - 2026-09-20

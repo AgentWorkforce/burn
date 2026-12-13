@@ -786,3 +786,27 @@ fn resumed_unpriced_segments_warn_in_each_bucket_without_counting_new_tasks() {
     assert_eq!(report.unpriced_models, ["unpriced-resume"]);
     assert_eq!(report.cost_per_request, None);
 }
+
+#[test]
+fn idle_codex_rows_do_not_hide_the_price_of_actual_requests() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    let mut idle = turn(SourceKind::Codex, CODEX, "idle", "unknown-idle", Some(0));
+    idle.usage = Usage::default();
+    let paid = turn(SourceKind::Codex, CODEX, "paid", "gpt-5.4", Some(1));
+    handle.raw_mut().append_turns(&[idle, paid]).unwrap();
+    for per in [CountUnit::Turn, CountUnit::Request] {
+        let report = grouped(
+            &handle,
+            SummaryReportOptions {
+                per,
+                ..Default::default()
+            },
+        );
+        assert_eq!(report.turn_count, 1);
+        assert_eq!(report.unpriced_turns, 0);
+        assert!(report.unpriced_models.is_empty());
+        assert!(report.total_cost.total > 0.0);
+        assert_eq!(report.cost_per_request, Some(report.total_cost.total));
+    }
+}

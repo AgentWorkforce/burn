@@ -128,8 +128,12 @@ fn grouped_hotspots_keep_the_next_projects_payment_without_double_counting() {
             assert_eq!(report.bash[0].initial_tokens, 1000.0);
             assert!(report.attributed_total > 0.0);
         } else {
+            assert_eq!(row.project, "payer");
             assert!(report.bash.is_empty());
             assert_eq!(report.attributed_total, 0.0);
+            assert!(report.unattributed_total > 0.0);
+            let remaining = row.total_cost.unwrap() - full.attributed_total;
+            assert!((report.unattributed_total - remaining).abs() < 1e-9);
         }
         assert!(report.unattributed_total >= 0.0);
         assert_eq!(
