@@ -1,14 +1,54 @@
 //! SDK-owned summary report contract: capability handshake plus the
 //! versioned summary report and time-series envelopes.
 
-use napi::Error as NapiError;
+use napi::{bindgen_prelude::BigInt, Error as NapiError};
 use napi_derive::napi;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
 use relayburn_sdk as sdk;
 
-use crate::{invalid_arg, sdk_err, BigIntPromoting, BurnError, SDK_ERROR_CODE};
+use crate::{invalid_arg, sdk_err, u64_to_bigint, BigIntPromoting, BurnError, SDK_ERROR_CODE};
+
+/// Assistant turn outcomes in a compact summary.
+#[derive(Debug)]
+#[napi(object)]
+pub struct StopReasonCounts {
+    /// Completed turns.
+    pub end_turn: BigInt,
+    /// Turns that reached the output token limit.
+    pub max_tokens: BigInt,
+    /// Paused turns.
+    pub pause_turn: BigInt,
+    /// Turns stopped by a configured sequence.
+    pub stop_sequence: BigInt,
+    /// Turns requesting a tool call.
+    pub tool_use: BigInt,
+    /// Turns ending in a refusal.
+    pub refusal: BigInt,
+    /// Turns aborted by the harness.
+    pub aborted: BigInt,
+    /// Turns with an unrecognized stop reason.
+    pub silent: BigInt,
+    /// Turns without a recorded stop reason.
+    pub none: BigInt,
+}
+
+impl From<sdk::StopReasonCounts> for StopReasonCounts {
+    fn from(counts: sdk::StopReasonCounts) -> Self {
+        Self {
+            end_turn: u64_to_bigint(counts.end_turn),
+            max_tokens: u64_to_bigint(counts.max_tokens),
+            pause_turn: u64_to_bigint(counts.pause_turn),
+            stop_sequence: u64_to_bigint(counts.stop_sequence),
+            tool_use: u64_to_bigint(counts.tool_use),
+            refusal: u64_to_bigint(counts.refusal),
+            aborted: u64_to_bigint(counts.aborted),
+            silent: u64_to_bigint(counts.silent),
+            none: u64_to_bigint(counts.none),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -76,6 +116,34 @@ pub fn summary_timeseries(opts: JsonValue) -> Result<BigIntPromoting, BurnError>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn compact_summary_only_omits_an_empty_unpriced_model_list() {
+        let mut raw = sdk::Summary {
+            total_tokens: 42,
+            total_cost: 0.0,
+            turn_count: 1,
+            context_efficiency: Default::default(),
+            by_tool: Vec::new(),
+            by_model: Vec::new(),
+            by_tag: None,
+            replacement_savings: None,
+            stop_reasons: Default::default(),
+            unpriced_turns: 1,
+            unpriced_models: vec!["unknown".into()],
+        };
+        raw.stop_reasons.end_turn = 1;
+        let mapped = crate::Summary::from(raw.clone());
+        assert_eq!(mapped.unpriced_models.unwrap(), ["unknown"]);
+        assert_eq!(crate::bigint_to_u64(mapped.unpriced_turns).unwrap(), 1);
+        assert_eq!(
+            crate::bigint_to_u64(mapped.stop_reasons.end_turn).unwrap(),
+            1
+        );
+        raw.unpriced_turns = 0;
+        raw.unpriced_models.clear();
+        assert!(crate::Summary::from(raw).unpriced_models.is_none());
+    }
 
     #[test]
     fn report_options_parse_camel_case_fields() {

@@ -102,35 +102,39 @@ impl Ledger {
     // --- append paths -------------------------------------------------
 
     pub fn append_turns(&mut self, turns: &[crate::reader::TurnRecord]) -> Result<usize> {
-        writer::append_turns(&mut self.conns.burn, turns, writer::WriteOrigin::Live)
+        writer::live(&mut self.conns.burn, turns, writer::append_turns)
     }
 
     pub fn append_compactions(
         &mut self,
         events: &[crate::reader::CompactionEvent],
     ) -> Result<usize> {
-        writer::append_compactions(&mut self.conns.burn, events, writer::WriteOrigin::Live)
+        writer::live(&mut self.conns.burn, events, writer::append_compactions)
     }
 
     pub fn append_relationships(
         &mut self,
         records: &[crate::reader::SessionRelationshipRecord],
     ) -> Result<usize> {
-        writer::append_relationships(&mut self.conns.burn, records, writer::WriteOrigin::Live)
+        writer::live(&mut self.conns.burn, records, writer::append_relationships)
     }
 
     pub fn append_tool_result_events(
         &mut self,
         records: &[crate::reader::ToolResultEventRecord],
     ) -> Result<usize> {
-        writer::append_tool_result_events(&mut self.conns.burn, records, writer::WriteOrigin::Live)
+        writer::live(
+            &mut self.conns.burn,
+            records,
+            writer::append_tool_result_events,
+        )
     }
 
     pub fn append_user_turns(
         &mut self,
         records: &[crate::reader::UserTurnRecord],
     ) -> Result<usize> {
-        writer::append_user_turns(&mut self.conns.burn, records, writer::WriteOrigin::Live)
+        writer::live(&mut self.conns.burn, records, writer::append_user_turns)
     }
 
     /// Append per-API-call inferences (see issue #434). Re-ingest of the
@@ -139,11 +143,11 @@ impl Ledger {
     /// Returns the number of inserted or materially updated rows; identical
     /// re-parses do not advance the freshness clock.
     pub fn append_inferences(&mut self, records: &[crate::reader::Inference]) -> Result<usize> {
-        writer::append_inferences(&mut self.conns.burn, records, writer::WriteOrigin::Live)
+        writer::live(&mut self.conns.burn, records, writer::upsert_inferences)
     }
 
     pub fn append_stamp(&mut self, stamp: &Stamp) -> Result<()> {
-        writer::append_stamp(&mut self.conns.burn, stamp, writer::WriteOrigin::Live)
+        writer::append_stamp(&mut self.conns.burn, stamp)
     }
 
     pub fn append_content(&mut self, records: &[crate::reader::ContentRecord]) -> Result<usize> {
@@ -153,7 +157,12 @@ impl Ledger {
     // --- query paths --------------------------------------------------
 
     pub fn query_turns(&self, q: &Query) -> Result<Vec<EnrichedTurn>> {
-        reader::query_turns(&self.conns.burn, q)
+        // A concurrent rebuild can reuse rowids. Resolve stamp endpoints
+        // and read their turns from the same deferred read transaction.
+        let tx = self.conns.burn.unchecked_transaction()?;
+        let turns = reader::query_turns(&tx, q)?;
+        tx.commit()?;
+        Ok(turns)
     }
 
     /// Like [`Self::query_turns`], but fetches all turns for any of
@@ -170,7 +179,10 @@ impl Ledger {
         base: &Query,
         session_ids: &[String],
     ) -> Result<Vec<EnrichedTurn>> {
-        reader::query_turns_in_sessions(&self.conns.burn, base, session_ids)
+        let tx = self.conns.burn.unchecked_transaction()?;
+        let turns = reader::query_turns_in_sessions(&tx, base, session_ids)?;
+        tx.commit()?;
+        Ok(turns)
     }
 
     pub fn query_compactions(&self, q: &Query) -> Result<Vec<crate::reader::CompactionEvent>> {
@@ -302,6 +314,19 @@ impl Ledger {
         reader::turn_message_ids(&self.conns.burn, source.wire_str(), session_id)
     }
 
+    /// Sessions with a request whose turn was skipped by a previous writer.
+    pub(crate) fn sessions_missing_turns(&self) -> Result<Vec<(String, String)>> {
+        let mut stmt = self.conns.burn.prepare(
+            "SELECT DISTINCT i.source, i.session_id FROM inferences AS i
+             WHERE NOT EXISTS (
+                 SELECT 1 FROM turns AS t WHERE t.source = i.source
+                 AND t.session_id = i.session_id AND t.message_id = i.turn_id
+             )",
+        )?;
+        let sessions = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(sessions.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Codex sessions holding turns that predate request accounting:
     /// ingest re-accounts each from the store.
     pub(crate) fn sessions_awaiting_request_accounting(&self) -> Result<Vec<String>> {
@@ -420,17 +445,16 @@ impl Ledger {
     /// ingest rebuilds every session from the relayhistory store. Re-ingest
     /// is the caller's responsibility.
     pub fn rebuild_derivable(&mut self) -> Result<RebuildSummary> {
+        let tx = self
+            .conns
+            .burn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let mut rows_dropped = 0i64;
         for table in DERIVABLE_TABLES {
-            let count: i64 = self
-                .conns
-                .burn
-                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
-                .unwrap_or(0);
+            let count: i64 =
+                tx.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))?;
             rows_dropped += count;
-            self.conns
-                .burn
-                .execute(&format!("DELETE FROM {table}"), [])?;
+            tx.execute(&format!("DELETE FROM {table}"), [])?;
         }
         // Replay stamp-synthesized relationships. `relationships` is a
         // derivable table (the relayhistory store is the source of
@@ -441,27 +465,22 @@ impl Ledger {
         // need to re-emit those edges here. Without this replay,
         // subagent parent/child queries would see incomplete graphs
         // until callers happened to re-write each stamp.
-        let stamps = reader::list_stamps(&self.conns.burn)?;
+        let stamps = reader::list_stamps(&tx)?;
         let synthesized: Vec<_> = stamps
             .iter()
             .filter_map(writer::synthesize_relationship)
             .collect();
-        if !synthesized.is_empty() {
-            writer::append_relationships(
-                &mut self.conns.burn,
-                &synthesized,
-                writer::WriteOrigin::Replay,
-            )?;
-        }
+        writer::append_relationships(&tx, &synthesized)?;
 
         let now = writer::debug_now();
         // Blank the ingest cursors: the derived rows they described are
         // gone, so the next ingest resyncs every session from the store.
-        self.conns.burn.execute(
+        tx.execute(
             "UPDATE archive_state SET last_rebuild_at = ?, upstream_cursors_json = '{}', \
              last_write_at_ms = NULL WHERE id = 1",
             params![now],
         )?;
+        tx.commit()?;
 
         // Wipe content + the FTS index. The straightforward
         // `DELETE FROM content` would fire `content_fts_ad` once per
@@ -692,5 +711,6 @@ impl LedgerLayout {
 
 #[cfg(test)]
 mod request_accounting_tests;
+mod requests;
 #[cfg(test)]
 mod tests;

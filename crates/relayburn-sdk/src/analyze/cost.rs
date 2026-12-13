@@ -131,12 +131,12 @@ pub fn cost_for_turn(turn: &TurnRecord, pricing: &PricingTable) -> Option<CostBr
             cache_create: 0.0,
         });
     }
+    if let Some(bill) = pricing.codex_bill(turn) {
+        return Some(bill.cost.clone());
+    }
     let opts = CostForUsageOptions {
         reasoning_mode: reasoning_mode_for_source(turn.source),
-        base_tier: turn
-            .fidelity
-            .as_ref()
-            .is_some_and(|f| f.granularity == UsageGranularity::PerSessionAggregate),
+        base_tier: aggregate_usage(turn),
         source: Some(turn.source),
     };
     cost_for_usage(&turn.usage, &turn.model, pricing, opts)
@@ -175,7 +175,10 @@ where
     sum
 }
 
-fn context_tier_for_usage<'a>(usage: &Usage, rate: &'a ModelCost) -> Option<&'a ModelCostTier> {
+pub(super) fn context_tier_for_usage<'a>(
+    usage: &Usage,
+    rate: &'a ModelCost,
+) -> Option<&'a ModelCostTier> {
     let context_tokens = usage
         .input
         .saturating_add(usage.cache_read)
@@ -328,6 +331,15 @@ where
         acc.cache_create += c.cache_create;
     }
     acc
+}
+
+// A task total alone does not establish that any one request was large.
+fn aggregate_usage(turn: &TurnRecord) -> bool {
+    (turn.source == SourceKind::Codex && turn.request_count() > 1)
+        || turn
+            .fidelity
+            .as_ref()
+            .is_some_and(|f| f.granularity == UsageGranularity::PerSessionAggregate)
 }
 
 #[cfg(test)]
@@ -988,6 +1000,23 @@ mod tests {
             class: FidelityClass::UsageOnly,
         });
         t
+    }
+
+    #[test]
+    fn codex_tiers_without_request_evidence_only_discount_multi_request_tasks() {
+        let p = load_builtin_pricing();
+        let usage = Usage {
+            input: 400_000,
+            ..Usage::default()
+        };
+        let mut task = turn("gpt-5.4", usage, SourceKind::Codex);
+        task.request_count = Some(2);
+        assert_eq!(cost_for_turn(&task, &p).unwrap().total, 1.0);
+        task.request_count = Some(1);
+        assert_eq!(cost_for_turn(&task, &p).unwrap().total, 2.0);
+        task.source = SourceKind::CopilotCli;
+        task.request_count = Some(2);
+        assert_eq!(cost_for_turn(&task, &p).unwrap().total, 2.0);
     }
 
     /// A per-session aggregate sums requests whose sizes are unknown: three

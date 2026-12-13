@@ -97,8 +97,8 @@ impl LedgerHandle {
             validate_tag_key(tag, "groupByTag")?;
         }
         let enriched = self.inner.query_turns(&q)?;
-        let turns: Vec<TurnRecord> = enriched.iter().map(|e| e.turn.clone()).collect();
-        let pricing = load_pricing_for_ledger(self);
+        // Tag rows and the overall summary must use the same task bills.
+        let (turns, pricing) = grouping::priced_turns(self, &enriched)?;
         let mut summary = compute_summary(&turns, &pricing);
         if let Some(tag) = group_by_tag {
             summary.by_tag = Some(compute_summary_by_tag(&enriched, &tag, &pricing));
@@ -537,7 +537,6 @@ impl LedgerHandle {
 
         let q = build_summary_report_query(&opts)?;
         let provider_filter = normalize_summary_provider_filter(opts.providers.as_deref());
-        let pricing = load_pricing_for_ledger(self);
         let agent_session_ids = match opts.agent.as_deref() {
             Some(agent_id) => Some(resolve_summary_agent_session_tree(&self.inner, agent_id)?),
             None => None,
@@ -550,7 +549,7 @@ impl LedgerHandle {
             agent_session_ids.as_ref(),
             provider_filter.as_ref(),
         );
-        let turns = summary_turns_from_enriched(&enriched);
+        let (turns, pricing) = grouping::priced_turns(self, &enriched)?;
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.ts)?;
         let Some((buckets, per_bucket)) = partitioned else {
             return Ok(SummaryTimeseries {
@@ -589,7 +588,6 @@ impl LedgerHandle {
     pub fn summary_report(&self, opts: SummaryReportOptions) -> Result<SummaryReport> {
         let q = build_summary_report_query(&opts)?;
         let provider_filter = normalize_summary_provider_filter(opts.providers.as_deref());
-        let pricing = load_pricing_for_ledger(self);
         let agent_session_ids = match opts.agent.as_deref() {
             Some(agent_id) => Some(resolve_summary_agent_session_tree(&self.inner, agent_id)?),
             None => None,
@@ -612,7 +610,7 @@ impl LedgerHandle {
                 agent_session_ids.as_ref(),
                 provider_filter.as_ref(),
             );
-            let turns = summary_turns_from_enriched(&enriched);
+            let (turns, pricing) = grouping::priced_turns(self, &enriched)?;
             let root = subagent_tree_for_session(&turns, &relationships, &pricing, &session_id);
             return Ok(SummaryReport::SubagentTree(SummarySubagentTreeReport {
                 session_id,
@@ -627,7 +625,7 @@ impl LedgerHandle {
             agent_session_ids.as_ref(),
             provider_filter.as_ref(),
         );
-        let turns = summary_turns_from_enriched(&enriched);
+        let (turns, pricing) = grouping::priced_turns(self, &enriched)?;
 
         match opts.mode {
             SummaryReportMode::Grouped { .. }

@@ -818,3 +818,36 @@ fn a_codex_flow_has_an_inference_per_request() {
     let flow = analysis.flow.data().expect("flow");
     assert_eq!((flow.turns, flow.inferences, flow.tool_uses), (1, 4, 4));
 }
+
+#[test]
+fn codex_tiers_use_individual_requests_without_a_ledger() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = fixture("codex/many-requests-one-turn.jsonl");
+    let pricing = dir.path().join("models.dev.json");
+    std::fs::write(
+        &pricing,
+        r#"{"openai":{"models":{"gpt-5.4":{"cost":{
+        "input":10,"output":20,"cache_read":1,
+        "tiers":[{"tier":{"type":"context","size":450},"input":20,"output":30,"cache_read":2}]
+    }}}}}"#,
+    )
+    .unwrap();
+    let measured = crate::measure_session(crate::MeasureSessionOptions {
+        harness: Harness::Codex,
+        input_path: path.clone(),
+        pricing_path: Some(pricing.clone()),
+    })
+    .unwrap();
+    // Context windows 300, 400, 500 and 600. Only the last two use the higher tariff.
+    assert_eq!(
+        measured.cost_usd_micros,
+        Some(2_900 + 3_200 + 6_400 + 10_740)
+    );
+    let mut options = AnalyzeSessionOptions::new(SessionLocator::Path {
+        harness: Harness::Codex,
+        path,
+    });
+    options.pricing_path = Some(pricing);
+    let analysis = analyze_session(options).unwrap();
+    assert_eq!(analysis.metrics.data().unwrap(), &measured);
+}

@@ -117,6 +117,9 @@ impl ReasoningSpend {
 /// The turn's price less the price of the same turn without its reasoning
 /// tokens (which Codex counts inside its output tokens).
 fn reasoning_cost(turn: &TurnRecord, pricing: &PricingTable) -> Option<f64> {
+    if let Some(bill) = pricing.codex_bill(turn) {
+        return Some(bill.reasoning_usd);
+    }
     let full = cost_for_turn(turn, pricing)?.total;
     let reasoning = turn.usage.reasoning;
     if reasoning == 0 {

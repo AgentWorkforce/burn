@@ -133,7 +133,7 @@ pub fn measure_session(options: MeasureSessionOptions) -> Result<SessionMetrics>
         &HistoryStoreOptions::default(),
     )?;
     let records = records_with_children(&loaded.evidence, &loaded.children, &loaded.billing);
-    let pricing = load_pricing(options.pricing_path.as_deref());
+    let pricing = load_pricing(options.pricing_path.as_deref()).with_requests(&records);
     session_metrics(options.harness, &records.turns, &pricing)
 }
 

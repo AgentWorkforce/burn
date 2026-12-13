@@ -115,6 +115,9 @@ CREATE INDEX IF NOT EXISTS idx_turns_content_fingerprint
     ON turns(content_fingerprint);
 CREATE INDEX IF NOT EXISTS idx_turns_session
     ON turns(session_id);
+-- A range can name a message before its source and session are known.
+CREATE INDEX IF NOT EXISTS idx_turns_message
+    ON turns(message_id);
 CREATE INDEX IF NOT EXISTS idx_turns_ts
     ON turns(ts);
 -- `idx_turns_stop_reason` is created from the in-place migration in

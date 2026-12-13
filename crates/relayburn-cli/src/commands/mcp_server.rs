@@ -12,8 +12,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use relayburn_sdk::{
-    CompareOptions, FingerprintScope, HotspotsOptions, Ledger, LedgerHandle, LedgerOpenOptions,
-    OverheadOptions, OverheadTrimOptions, SessionCostOptions, SessionCostResult, SummaryOptions,
+    CompareOptions, HotspotsOptions, Ledger, LedgerHandle, LedgerOpenOptions, OverheadOptions,
+    OverheadTrimOptions, SessionCostOptions, SessionCostResult, SummaryOptions,
 };
 
 use crate::cli::{GlobalArgs, McpServerArgs};
@@ -238,45 +238,27 @@ impl Server {
     }
 
     fn tool_fingerprint(&self, args: &Value) -> Value {
-        // Empty / missing args → AllSessions. `sessionId` and `project`
-        // are mutually exclusive; if both are present, fail loud at
-        // tool-error level rather than silently picking one.
-        let session = args
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
-        let project = args
-            .get("project")
-            .and_then(|v| v.as_str())
-            .map(std::path::PathBuf::from);
-        let scope = match (session, project) {
-            (Some(_), Some(_)) => {
-                return tool_error("fingerprint: pass at most one of sessionId / project");
-            }
-            (Some(s), None) => FingerprintScope::Session(s),
-            (None, Some(p)) => FingerprintScope::Project(p),
-            (None, None) => FingerprintScope::AllSessions,
+        let scope = match fingerprint_scope(args) {
+            Ok(scope) => scope,
+            Err(err) => return tool_error(err),
         };
 
-        let result = self.handle.fingerprint(scope);
-
-        match result {
+        match self.handle.fingerprint(scope) {
             Ok(fp) => tool_output(&json!({ "fingerprint": fp.as_str() })),
             Err(err) => tool_error(err),
         }
     }
 
     fn tool_session_cost(&self, args: &Value) -> Value {
-        let override_id = args
-            .get("sessionId")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
-        let session = override_id
-            .clone()
-            .or_else(|| self.default_session_id.clone());
+        let session = match object_input(args, "sessionCost", &["sessionId"])
+            .and_then(|input| optional_string(input, "sessionId", "sessionCost"))
+        {
+            Ok(id) => id.or_else(|| self.default_session_id.clone()),
+            Err(err) => return tool_error(err),
+        };
 
         let opts = SessionCostOptions {
-            session: session.clone(),
+            session,
             ledger_home: None,
         };
         let result = self.handle.session_cost(opts);
@@ -288,10 +270,7 @@ impl Server {
 
         // Mirror TS: when no override and no registered default, surface
         // a more descriptive note than the SDK's generic one.
-        if payload.session_id.is_none()
-            && override_id.is_none()
-            && self.default_session_id.is_none()
-        {
+        if payload.session_id.is_none() {
             payload.note =
                 Some("no session id provided and server was not registered with one".to_string());
         }
@@ -896,9 +875,47 @@ mod tests {
     }
 
     #[test]
+    fn session_cost_and_fingerprint_apply_only_the_requested_scope() {
+        let (server, _home, _project) = fixture_server();
+        for (args, session, turns) in [
+            (json!({}), "fixture-session", 2),
+            (json!({ "sessionId": "other-session" }), "other-session", 1),
+        ] {
+            let result = server.call_tool("burn__sessionCost", &args).unwrap();
+            let payload = assert_tool_success(&result);
+            assert_eq!(payload["sessionId"], session);
+            assert_eq!(payload["turnCount"], turns);
+            assert!(payload.get("note").is_none());
+        }
+        for (args, prefix) in [
+            (json!({}), "3:"),
+            (json!({ "sessionId": "other-session" }), "1:"),
+            (json!({ "project": "/unrelated" }), "0:"),
+        ] {
+            let result = server.call_tool("burn__fingerprint", &args).unwrap();
+            let fingerprint = &assert_tool_success(&result)["fingerprint"];
+            assert!(
+                fingerprint.as_str().unwrap().starts_with(prefix),
+                "{result}"
+            );
+        }
+    }
+
+    #[test]
     fn invalid_inputs_are_tool_errors_without_structured_content_and_server_continues() {
         let (server, _home, _project) = fixture_server();
         let cases = [
+            ("burn__sessionCost", json!({ "session": "other-session" })),
+            ("burn__sessionCost", json!({ "sessionId": 222 })),
+            ("burn__sessionCost", Value::Null),
+            ("burn__fingerprint", json!({ "session": "other-session" })),
+            ("burn__fingerprint", json!({ "sessionId": null })),
+            ("burn__fingerprint", json!({ "project": false })),
+            ("burn__fingerprint", json!([])),
+            (
+                "burn__fingerprint",
+                json!({ "sessionId": "s", "project": "p" }),
+            ),
             ("burn__summary", json!([])),
             ("burn__summary", json!("x")),
             ("burn__summary", Value::Null),
@@ -989,6 +1006,12 @@ mod tests {
         for (name, args) in calls {
             let result = server.call_tool(name, &args).expect("known tool");
             let payload = assert_tool_success(&result);
+            if name == "burn__sessionCost" {
+                assert_eq!(
+                    payload["note"],
+                    "no session id provided and server was not registered with one"
+                );
+            }
             assert_eq!(payload["ledgerFreshness"]["lastWriteAtMs"], Value::Null);
             assert_eq!(payload["ledgerFreshness"]["stale"], json!(true));
         }

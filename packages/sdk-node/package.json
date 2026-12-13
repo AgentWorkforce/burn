@@ -16,6 +16,7 @@
   "files": [
     "src/index.js",
     "src/index.cjs",
+    "src/facade.cjs",
     "src/index.d.ts",
     "src/binding.cjs",
     "src/binding.d.ts",

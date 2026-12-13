@@ -63,6 +63,13 @@ test('sdk facade exposes the expected verb set', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
 
+  const esm = await import('@relayburn/sdk');
+  const cjs = require('@relayburn/sdk');
+  assert.deepEqual(Object.keys(esm).sort(), Object.keys(cjs).sort());
+  for (const key of Object.keys(esm)) {
+    assert.equal(esm[key], cjs[key], key);
+  }
+
   for (const name of [
     'Ledger',
     'ingest',
@@ -92,6 +99,86 @@ test('sdk facade exposes the expected verb set', async (t) => {
     'contextDelta',
   ]) {
     assert.equal(typeof sdk[name], 'function', `${name} should be exported`);
+  }
+});
+
+test('both entrypoints reject minSample values that N-API would round or wrap', async (t) => {
+  const sdk = await loadNapiSdk(t);
+  if (!sdk) return;
+
+  const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-compare-'));
+  t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
+  const options = { ledgerHome, models: ['first', 'second'] };
+  for (const api of [sdk, require('@relayburn/sdk')]) {
+    for (const minSample of [-1, 0.4, 2 ** 32, Infinity, NaN, '1', null]) {
+      await assert.rejects(api.compare({ ...options, minSample }), {
+        name: 'RangeError', message: /minSample/,
+      });
+    }
+    for (const minSample of [0, 1, 0xffff_ffff]) {
+      const result = await api.compare({ ...options, minSample });
+      assert.equal(result.minSample, minSample);
+    }
+  }
+});
+
+test('compare uses the validated minSample even when supplied by a getter', async (t) => {
+  const sdk = await loadNapiSdk(t);
+  if (!sdk) return;
+
+  const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-compare-getter-'));
+  t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
+  for (const api of [sdk, require('@relayburn/sdk')]) {
+    let reads = 0;
+    class Options {
+      get models() {
+        return ['first', 'second'];
+      }
+      get minSample() {
+        return ++reads === 1 ? 5 : 2 ** 32;
+      }
+    }
+    const options = Object.defineProperties(new Options(), {
+      ledgerHome: { value: ledgerHome },
+      minFidelity: { value: 'partial' },
+    });
+    const result = await api.compare(options);
+    assert.equal(reads, 1);
+    assert.equal(result.minSample, 5);
+    assert.equal(result.fidelity.minimum, 'partial');
+  }
+});
+
+test('compact summaries preserve unpriced usage and stop reasons on both entrypoints', async (t) => {
+  const sdk = await loadNapiSdk(t);
+  if (!sdk) return;
+
+  const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-summary-'));
+  t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
+  const model = 'unpriced-test-model';
+  const record = {
+    v: 1, source: 'codex', sessionId: 'test', messageId: 'a', turnIndex: 1,
+    ts: '2026-04-20T00:00:00.000Z', model, stopReason: 'aborted', toolCalls: [],
+    usage: { input: 1234, output: 56, reasoning: 0, cacheRead: 0, cacheCreate5m: 0, cacheCreate1h: 0 },
+  };
+  writeFileSync(join(ledgerHome, 'ledger.jsonl'), JSON.stringify({ kind: 'turn', record }) + '\n');
+  const raw = require('../src/binding.cjs').summary({ ledgerHome });
+  assert.equal(raw.unpricedTurns, 1n);
+  assert.equal(raw.stopReasons.aborted, 1n);
+  for (const api of [sdk, require('@relayburn/sdk')]) {
+    const result = await api.summary({ ledgerHome });
+    assert.equal(result.totalTokens, 1290);
+    assert.equal(result.totalCost, 0);
+    assert.equal(result.unpricedTurns, 1);
+    assert.deepEqual(result.unpricedModels, [model]);
+    assert.deepEqual(result.stopReasons, {
+      endTurn: 0, maxTokens: 0, pauseTurn: 0, stopSequence: 0,
+      toolUse: 0, refusal: 0, aborted: 1, silent: 0, none: 0,
+    });
+    const empty = await api.summary({ ledgerHome, session: 'absent' });
+    assert.equal(empty.unpricedTurns, 0);
+    assert.equal(empty.unpricedModels, undefined);
+    assert.equal(empty.stopReasons.aborted, 0);
   }
 });
 
@@ -267,6 +354,7 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
     assert.equal(taggedSummary.byTag[0].tag, 'workflowId');
     assert.equal(taggedSummary.byTag[0].value, 'wf-golden');
 
+    assert.equal((await sdk.sessionCost({ ledgerHome })).sessionId, null);
     const session = await sdk.sessionCost({
       ledgerHome,
       session: '11111111-1111-1111-1111-111111111111',

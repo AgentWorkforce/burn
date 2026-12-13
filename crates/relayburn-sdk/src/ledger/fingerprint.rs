@@ -9,17 +9,14 @@
 //!    upstream bytes is a UNIQUE-collision no-op.
 //! 2. **Content fingerprint** (`turn_content_fingerprint`) — a hash over
 //!    the externally-visible shape of a turn (timestamp, model, token
-//!    counts, first-tool-args prefix). Catches "same logical turn under
-//!    a different messageId" — re-emitted forks, parser bugfixes that
-//!    change messageId derivation, the same turn observed under a
-//!    different `source` label, etc. Lives in a regular indexed column
-//!    on `turns`; without this, every such case double-counts in
-//!    `burn summary`.
+//!    counts, first-tool-args prefix). The indexed hash narrows the
+//!    search for a renamed message within a source and session. Confirm
+//!    the actual turn before dropping it. Copied fork history is handled
+//!    separately by the importer, which has the ancestry evidence.
 //!
 //! Hashes are 16 hex chars (the leading 64 bits of SHA-256). The size
 //! is shared with the TS implementation so inter-tree cross-checks stay
-//! easy; the bound is conservative — birthday collisions at 2^32 turns
-//! are still under one in a billion.
+//! easy.
 
 use crate::reader::{
     CompactionEvent, SessionRelationshipRecord, ToolResultEventRecord, TurnRecord, UserTurnRecord,
@@ -91,8 +88,8 @@ pub fn user_turn_id_fingerprint(r: &UserTurnRecord) -> String {
 
 /// Layer-2 dedup hash for a turn. Includes the externally-visible cost
 /// shape (timestamp, model, total tokens, cache split) plus a 4-char
-/// prefix of the first tool call's args hash. Two turns under different
-/// messageIds whose shape exactly matches collapse to one row.
+/// prefix of the first tool call's args hash. Preserve the stored format
+/// so lookups still match rows written by earlier versions.
 pub fn turn_content_fingerprint(t: &TurnRecord) -> String {
     // Cursor and Grok can share a timestamp across many messages, even
     // when none has usage or a model. Their stable source identities
@@ -103,23 +100,36 @@ pub fn turn_content_fingerprint(t: &TurnRecord) -> String {
     ) {
         return turn_id_fingerprint(t);
     }
-    let first_tool_prefix = match t.tool_calls.first() {
-        Some(call) if !call.args_hash.is_empty() => {
-            let n = call.args_hash.len().min(4);
-            call.args_hash[..n].to_string()
-        }
-        _ => String::new(),
-    };
+    let first_tool_prefix: String = t
+        .tool_calls
+        .first()
+        .map(|call| call.args_hash.chars().take(4).collect())
+        .unwrap_or_default();
     let composite = format!(
         "{}|{}|{}|{}|{}|{}",
         t.ts,
         t.model,
-        t.usage.input + t.usage.output,
+        t.usage.input.saturating_add(t.usage.output),
         t.usage.cache_read,
-        t.usage.cache_create_5m + t.usage.cache_create_1h,
+        t.usage
+            .cache_create_5m
+            .saturating_add(t.usage.cache_create_1h),
         first_tool_prefix,
     );
     short_sha256(&composite)
+}
+
+/// A hash match can hide differences in the input/output split, cache
+/// lifetime, or later tool calls. Only collapse a replay at the same
+/// position in the same session. The query already checks source and session.
+pub(super) fn same_turn(a: &TurnRecord, b: &TurnRecord) -> bool {
+    a.turn_index == b.turn_index
+        && a.ts == b.ts
+        && a.model == b.model
+        && a.usage == b.usage
+        && a.request_count() == b.request_count()
+        && a.tool_calls == b.tool_calls
+        && a.subagent == b.subagent
 }
 
 /// Hash a content blob's body so the content store can dedup

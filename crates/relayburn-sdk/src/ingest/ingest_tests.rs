@@ -99,8 +99,7 @@ fn turn_ids(ledger: &Ledger, session_id: &str) -> Vec<String> {
 const SIMPLE_SESSION: &str = "11111111-1111-1111-1111-111111111111";
 
 /// A Claude transcript with one prompt and one assistant turn per entry of
-/// `replies`. Each session writes in its own minute: the ledger bills a
-/// turn identical in time, model and usage to one it holds only once.
+/// `replies`. The first byte of the session id determines the start minute.
 fn claude_transcript(session_id: &str, cwd: &str, replies: &[&str]) -> String {
     let minute = session_id.as_bytes()[0] % 60;
     let mut lines = Vec::new();
@@ -130,6 +129,40 @@ fn claude_transcript(session_id: &str, cwd: &str, replies: &[&str]) -> String {
         parent = Some(assistant);
     }
     lines.iter().map(|l| format!("{l}\n")).collect::<String>()
+}
+
+#[test]
+fn unrelated_sessions_can_share_a_timestamp_and_usage_and_recover_a_missing_turn() {
+    let sandbox = Sandbox::new();
+    let other = "11111111-1111-1111-1111-111111111112";
+    for (id, project) in [(SIMPLE_SESSION, "/project-a"), (other, "/project-b")] {
+        let data =
+            claude_transcript(id, project, &[project]).replace("msg-asst-0", &format!("msg-{id}"));
+        fs::write(sandbox.claude_project().join(format!("{id}.jsonl")), data).unwrap();
+    }
+    let mut ledger = sandbox.ledger();
+    assert_eq!(sandbox.ingest(&mut ledger).appended_turns, 2);
+    assert_eq!(ledger.count_table("inferences").unwrap(), 2);
+    assert_eq!(sandbox.ingest(&mut ledger).scanned_sessions, 0);
+
+    // Simulate a ledger that advanced its watermark after skipping the
+    // second turn. Only the session with the orphaned request needs repair.
+    let db = rusqlite::Connection::open(ledger.burn_path()).unwrap();
+    db.execute("DELETE FROM turns WHERE session_id = ?", [other])
+        .unwrap();
+    let mut cursors: serde_json::Value =
+        serde_json::from_str(&ledger.read_cursors().unwrap()).unwrap();
+    cursors
+        .as_object_mut()
+        .unwrap()
+        .remove("sessionScopedTurnsChecked");
+    ledger.write_cursors(&cursors.to_string()).unwrap();
+    let repaired = sandbox.ingest(&mut ledger);
+    assert_eq!((repaired.scanned_sessions, repaired.appended_turns), (1, 1));
+    assert_eq!(turn_ids(&ledger, other), [format!("msg-{other}")]);
+    assert_eq!(ledger.count_table("turns").unwrap(), 2);
+    assert_eq!(ledger.count_table("inferences").unwrap(), 2);
+    assert_eq!(sandbox.ingest(&mut ledger).scanned_sessions, 0);
 }
 
 #[test]

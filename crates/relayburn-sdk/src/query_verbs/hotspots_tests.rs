@@ -230,7 +230,7 @@ fn grouped_hotspots_choose_sizing_for_the_calling_project() {
 fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
-    let mut turns = Vec::new();
+    let mut turns: Vec<TurnRecord> = Vec::new();
     for (checkout, project, source, limit) in [
         ("a", "a", "claude-code", "100000"),
         ("b", "b", "claude-code", "20000"),
@@ -257,7 +257,51 @@ fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
             .unwrap(),
         );
     }
+    // Burn records the cwd on each turn. A subdirectory belongs to the
+    // same checkout, whereas a linked worktree has its own settings.
+    std::fs::create_dir(dir.path().join("a/.git")).unwrap();
+    let nested = dir.path().join("a/packages/nested");
+    // A directory-local override must not mask a checkout-wide finding.
+    std::fs::create_dir_all(nested.join(".claude")).unwrap();
+    std::fs::write(
+        nested.join(".claude/settings.json"),
+        r#"{"env":{"BASH_MAX_OUTPUT_LENGTH":"20000"}}"#,
+    )
+    .unwrap();
+    let mut subdir = turns[0].clone();
+    subdir.project = Some(nested.to_string_lossy().into_owned());
+    subdir.session_id = "a-subdir".into();
+    turns.push(subdir);
+    std::fs::create_dir(dir.path().join("d1/.git")).unwrap();
+    std::fs::write(
+        dir.path().join("d2/.git"),
+        "gitdir: ../d1/.git/worktrees/d2",
+    )
+    .unwrap();
     handle.raw_mut().append_turns(&turns).unwrap();
+    let settings = dir
+        .path()
+        .canonicalize()
+        .unwrap()
+        .join("a/.claude/settings.json");
+    // Selecting a project without grouping must use that checkout as
+    // well. An ambiguous project key cannot pick one checkout's settings.
+    for (project, expected) in [("a", 1), ("b", 0), ("c", 0), ("d", 0)] {
+        let HotspotsResult::Findings { findings, .. } = handle
+            .hotspots(HotspotsOptions {
+                project: Some(project.into()),
+                patterns: Some(vec!["tool-output-bloat".into()]),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected findings");
+        };
+        assert_eq!(findings.len(), expected, "project {project}");
+        if let Some(finding) = findings.first() {
+            assert_eq!(Path::new(&finding.session_id), settings);
+        }
+    }
     let HotspotsResult::Project { rows } = handle
         .hotspots(HotspotsOptions {
             group_by: Some(HotspotsGroupBy::Project),
@@ -275,10 +319,7 @@ fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
         };
         if row.project == "a" {
             assert_eq!(findings.len(), 1);
-            assert_eq!(
-                Path::new(&findings[0].session_id),
-                dir.path().join("a/.claude/settings.json")
-            );
+            assert_eq!(Path::new(&findings[0].session_id), settings);
         } else {
             assert!(
                 findings.is_empty(),

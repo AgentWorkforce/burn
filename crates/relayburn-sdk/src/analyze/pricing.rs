@@ -78,7 +78,11 @@ pub struct PricingTable {
     billed: HashMap<String, HashMap<String, ModelCost>>,
     /// Explicitly inserted or overlaid IDs win across router spellings.
     overrides: HashSet<String>,
+    /// Query-local bills for Codex tasks that could span context tiers.
+    codex: HashMap<String, HashMap<String, codex::TaskBill>>,
 }
+
+mod codex;
 
 impl PricingTable {
     pub fn new() -> Self {

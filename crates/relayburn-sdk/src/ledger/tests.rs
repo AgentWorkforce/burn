@@ -130,14 +130,13 @@ fn no_lock_files_after_concurrent_writers() {
             let mut ledger = Ledger::open(&burn, &content).unwrap();
             barrier.wait();
             for i in 0..25 {
-                // Distinct input counts per (tid, i) so layer-2
-                // fingerprint dedup doesn't collapse logically-distinct
-                // turns from peer writers.
+                // Independent writers may bill the same usage at the
+                // same instant, even when the model and tools match.
                 let t = make_turn(
                     &format!("sess-{tid}-{i}"),
                     &format!("m-{tid}-{i}"),
                     "2025-01-01T00:00:00Z",
-                    (tid * 1000 + i) as u64,
+                    10,
                 );
                 ledger.append_turns(&[t]).unwrap();
             }
@@ -160,6 +159,26 @@ fn no_lock_files_after_concurrent_writers() {
         assert!(name != "ledger.jsonl", "JSONL ledger leaked");
         assert!(name != "archive.sqlite", "archive.sqlite leaked");
     }
+}
+
+#[test]
+fn a_shape_match_alone_cannot_suppress_an_independent_turn() {
+    let tmp = TempDir::new().unwrap();
+    let mut ledger = open_in(&tmp);
+    let make = |id| make_turn("s", id, "2025-01-01T00:00:00Z", 10);
+    let mut split = make("split");
+    split.usage.input = 5;
+    split.usage.output = 10;
+    let mut other_source = make("other-harness");
+    other_source.source = SourceKind::Opencode;
+    let mut later = make("later");
+    later.turn_index = 1;
+    let mut tool = make("tool");
+    tool.tool_calls[0].args_hash.push_str("different");
+    let distinct = [make("original"), split, other_source, later, tool];
+    assert_eq!(ledger.append_turns(&distinct).unwrap(), distinct.len());
+    assert_eq!(ledger.append_turns(&distinct).unwrap(), 0);
+    assert_eq!(ledger.append_turns(&[make("renamed")]).unwrap(), 0);
 }
 
 #[test]

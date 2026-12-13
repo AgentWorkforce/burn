@@ -2,6 +2,7 @@ import { fingerprint as sdkFingerprint, ledgerFreshness as sdkLedgerFreshness } 
 import type { FingerprintResult as SdkFingerprintResult, LedgerFreshness } from '@relayburn/sdk';
 
 import type { ToolDefinition } from '../types.js';
+import { optionalString, validateObjectInput } from './input.js';
 
 export interface FingerprintInput {
   sessionId?: string;
@@ -58,13 +59,15 @@ export function createFingerprintTool(deps: FingerprintDeps = {}): ToolDefinitio
       additionalProperties: false,
     },
     handler: async (raw) => {
-      const input = raw as FingerprintInput;
-      if (input.sessionId !== undefined && input.project !== undefined) {
+      validateObjectInput(raw, 'fingerprint', ['sessionId', 'project']);
+      const session = optionalString(raw, 'sessionId', 'fingerprint');
+      const project = optionalString(raw, 'project', 'fingerprint');
+      if (session !== undefined && project !== undefined) {
         throw new Error('fingerprint: pass at most one of sessionId / project');
       }
       const opts: { session?: string; project?: string } = {};
-      if (input.sessionId !== undefined) opts.session = input.sessionId;
-      if (input.project !== undefined) opts.project = input.project;
+      if (session !== undefined) opts.session = session;
+      if (project !== undefined) opts.project = project;
       const [result, ledgerFreshness] = await Promise.all([
         callFingerprint(opts),
         callLedgerFreshness(),

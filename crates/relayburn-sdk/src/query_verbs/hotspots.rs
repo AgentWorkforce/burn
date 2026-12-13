@@ -218,7 +218,7 @@ impl LedgerHandle {
                 filter.contains(&provider.to_ascii_lowercase())
             });
         }
-        let pricing = load_pricing_for_ledger(self);
+        let pricing = pricing_for_turns(self, &turns)?;
         if opts.group_by == Some(HotspotsGroupBy::Project) {
             let mut charges = if opts.patterns.as_ref().is_none_or(Vec::is_empty) {
                 projects::shared_session_charges(self, &turns, &q, &pricing)?
@@ -270,7 +270,8 @@ impl LedgerHandle {
         let patterns = opts.patterns.clone();
         let (mut user_turns, mut tool_result_events) =
             slice_side_records(self, turns, q.since.as_deref())?;
-        if group_by == Some(HotspotsGroupBy::Project) || q.project.is_some() {
+        let project_scoped = group_by == Some(HotspotsGroupBy::Project) || q.project.is_some();
+        if project_scoped {
             compute::retain_project_records(turns, &mut user_turns, &mut tool_result_events);
         }
         let side = HotspotSideRecords {
@@ -297,7 +298,7 @@ impl LedgerHandle {
         let settings =
             if !wanted.contains("tool-output-bloat") || !uses_claude_settings(turns, opts) {
                 Vec::new()
-            } else if group_by == Some(HotspotsGroupBy::Project) {
+            } else if project_scoped {
                 project_settings(turns)
             } else {
                 claude_settings(
@@ -382,27 +383,41 @@ fn uses_claude_settings(turns: &[TurnRecord], opts: &HotspotsOptions) -> bool {
 }
 
 /// One project key may group multiple checkouts with different settings.
-/// Only attribute a static finding when all Claude turns share a known path.
+/// Resolve each distinct working directory once. A linked worktree has
+/// its own settings, even when it shares the main checkout's Git config.
 fn project_settings(turns: &[TurnRecord]) -> Vec<LoadedClaudeSettings> {
-    let mut paths = turns
+    let paths: Option<BTreeSet<_>> = turns
         .iter()
         .filter(|t| t.source == SourceKind::ClaudeCode)
-        .map(|t| t.project.as_deref().map(Path::new));
-    let Some(Some(path)) = paths.next() else {
+        .map(|t| {
+            t.project
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+        })
+        .collect();
+    let Some(paths) = paths else {
         return Vec::new();
     };
-    if !path.is_absolute() || paths.any(|other| other != Some(path)) {
+    let mut roots = paths.into_iter().map(|path| {
+        let cwd = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        crate::analyze::overhead::nearest_git_root(&cwd).unwrap_or(cwd)
+    });
+    let Some(root) = roots.next() else {
+        return Vec::new();
+    };
+    if roots.any(|other| other != root) {
         return Vec::new();
     }
-    claude_settings(&crate::util::home_dir(), path)
+    claude_settings(&crate::util::home_dir(), &root)
 }
 
-/// The Claude settings a session run from `cwd` reads: the user's
-/// (`<home>/.claude/settings.json`), then the project's, which wins.
-pub(super) fn claude_settings(home: &Path, cwd: &Path) -> Vec<LoadedClaudeSettings> {
+/// Load user settings first, followed by the project override. A project
+/// report uses the checkout root, an unscoped report the invoking directory.
+pub(super) fn claude_settings(home: &Path, project_dir: &Path) -> Vec<LoadedClaudeSettings> {
     [
         load_claude_settings(home.join(".claude").join("settings.json")),
-        load_claude_settings(project_claude_settings_path(cwd)),
+        load_claude_settings(project_claude_settings_path(project_dir)),
     ]
     .into_iter()
     .flatten()

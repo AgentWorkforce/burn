@@ -89,9 +89,9 @@ pub(crate) struct AttributeOverheadInput<'a> {
 }
 
 mod discovery;
-
 pub(crate) use discovery::{
     find_overhead_files, find_overhead_files_in_home, find_overhead_files_in_install,
+    nearest_git_root,
 };
 #[cfg(test)]
 use discovery::{

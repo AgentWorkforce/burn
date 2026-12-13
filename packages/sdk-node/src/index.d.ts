@@ -161,8 +161,9 @@ export declare function summary(opts?: SummaryOptions): Promise<{
       estimatedTokensSaved: number | bigint;
     }>;
   };
-  /** Number of turns whose model had no pricing entry; their cost is reported as $0. */
-  unpricedTurns?: number;
+  stopReasons: StopReasonCounts;
+  /** Turns with unknown prices contribute no cost to the reported total. */
+  unpricedTurns: number | bigint;
   /** Distinct model names (first-seen order) that had no pricing entry. */
   unpricedModels?: string[];
 }>
@@ -246,6 +247,7 @@ export interface StopReasonCounts {
   stopSequence: number | bigint;
   toolUse: number | bigint;
   refusal: number | bigint;
+  aborted: number | bigint;
   silent: number | bigint;
   none: number | bigint;
 }
@@ -1114,6 +1116,7 @@ export interface CompareOptions {
   workflow?: string;
   agent?: string;
   provider?: string[];
+  /** Integer from 0 through 4,294,967,295 inclusive. */
   minSample?: number;
   minFidelity?: FidelityClass;
   ledgerHome?: string;

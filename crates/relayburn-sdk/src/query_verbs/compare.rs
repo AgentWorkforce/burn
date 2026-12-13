@@ -135,8 +135,8 @@ impl LedgerHandle {
         }
 
         tasks::align(opts.per, turns.iter_mut().map(|t| &mut t.turn));
+        let pricing = pricing_for_turns(self, turns.iter().map(|row| &row.turn))?;
         let analyzed = tasks::count(opts.per, &mut turns);
-        let pricing = load_pricing_for_ledger(self);
         let table = build_compare_table(
             &turns,
             &AnalyzeCompareOptions {
@@ -205,7 +205,7 @@ impl LedgerHandle {
                 })
                 .map(|t| &mut t.turn),
         );
-        let pricing = load_pricing_for_ledger(self);
+        let pricing = pricing_for_turns(self, turns.iter().map(|row| &row.turn))?;
 
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.turn.ts)?;
         let Some((buckets, per_bucket)) = partitioned else {

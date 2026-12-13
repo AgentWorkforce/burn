@@ -20,6 +20,14 @@ options and token counts, and the new sources can change your totals.
   `copilot-cli` turns, with no exporter to enable.
 - **Cursor and Grok CLI sessions are included.** Burn checks existing store
   entries on upgrade. Missing usage and context-only counters remain unpriced.
+- **Missing turns can be recovered.** Earlier ledgers could combine unrelated
+  turns that happened to share a timestamp, model and token counts. On the
+  first ingest after upgrading, Burn checks for requests without a matching
+  turn and reads those sessions again from relayhistory. Recovery requires
+  the corresponding source evidence. No manual reset is necessary.
+- **Message ranges are indexed.** The first open builds an index on turn
+  message IDs. Large ledgers may take longer to open once and use some
+  additional disk space. The stored records keep their existing format.
 - **Delegated work rolls up to its parent project.** The next ingest also checks
   previously imported sidecars and sessions with an inherited project key. It
   updates project attribution when the store still holds the evidence.

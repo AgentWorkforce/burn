@@ -407,6 +407,21 @@ fn load_pricing_for_ledger(handle: &LedgerHandle) -> PricingTable {
     load_pricing(override_path.as_deref())
 }
 
+/// Build the bill from the selected tasks before any count projection.
+fn pricing_for_turns<'a>(
+    handle: &LedgerHandle,
+    turns: impl IntoIterator<Item = &'a TurnRecord>,
+) -> Result<PricingTable> {
+    let mut pricing = load_pricing_for_ledger(handle);
+    for turn in turns {
+        if pricing.needs_requests(turn) {
+            let requests = handle.inner.task_requests(turn)?;
+            pricing.price_task(turn, &requests);
+        }
+    }
+    Ok(pricing)
+}
+
 fn normalize_provider_filter(provider: Option<Vec<String>>) -> Option<ProviderFilter> {
     let filter: ProviderFilter = provider
         .unwrap_or_default()

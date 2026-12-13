@@ -24,8 +24,8 @@
 //! ## Algorithm — Option A (eager, on `Ledger::open`)
 //!
 //! Compare mtimes: if `ledger.jsonl` is newer than `burn.sqlite` (or
-//! `burn.sqlite` is missing entirely), wipe the sqlite mirror, replay
-//! the JSONL line-by-line via `Ledger::append_*`, and continue. If
+//! `burn.sqlite` is missing entirely), validate the snapshot and replace
+//! the mirror in one transaction using the regular insert paths. If
 //! `burn.sqlite` is at-or-newer than the JSONL, do nothing and let the
 //! existing connection serve queries. If there is no `ledger.jsonl` at
 //! all, do nothing — the SDK is in pure-sqlite mode and the caller is
@@ -53,20 +53,19 @@
 //! (configured in `db.rs`) plus the `busy_timeout` we set there
 //! serialize peer writers without a user-space lockfile — the same
 //! design choice that let us drop the 1.x `lock.ts` module from the
-//! Rust port (see #259). Two concurrent `Ledger::open` callers that
-//! both observe a stale sqlite will each attempt the rebuild; the
-//! second will see an already-warm sqlite (mtime ≥ jsonl mtime) and
-//! skip. Worst case is one redundant rebuild, which is cheap and
-//! deterministic.
+//! Rust port (see #259). Two openers can both observe a stale mirror.
+//! Acquire the writer before reading the file so the waiting opener
+//! cannot replace the first opener's work with an older snapshot.
 
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-use rusqlite::Connection;
+use rusqlite::{Connection, Transaction, TransactionBehavior};
 
-use crate::ledger::error::Result;
+use crate::ledger::error::{LedgerError, Result};
 use crate::ledger::schema::DERIVABLE_TABLES;
 use crate::ledger::stamp::Stamp;
 use crate::ledger::writer;
@@ -133,104 +132,168 @@ pub(crate) fn apply_bootstrap(burn: &mut Connection, decision: BootstrapDecision
     }
 }
 
-/// Wipe derivable tables, parse `ledger.jsonl`, and replay the records
-/// through the writer. Stamps are first-party in 2.0 (preserved across
-/// rebuild) but the JSONL replay re-emits them too — `append_stamp` is
-/// idempotent on the `(source, session_id, ts, written_at)` PK so a
-/// duplicate replay is a no-op.
-fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {
-    // Drop derivable tables only. Stamps + archive_state are first-party
-    // and survive — the JSONL replay below will re-add stamp rows but
-    // any existing ones are preserved if the JSONL doesn't list them.
-    for table in DERIVABLE_TABLES {
-        burn.execute(&format!("DELETE FROM {table}"), [])?;
-    }
+#[derive(Default)]
+struct Snapshot {
+    turns: Vec<TurnRecord>,
+    user_turns: Vec<UserTurnRecord>,
+    tool_results: Vec<ToolResultEventRecord>,
+    relationships: Vec<SessionRelationshipRecord>,
+    compactions: Vec<CompactionEvent>,
+    stamps: Vec<Stamp>,
+}
 
-    let raw = fs::read_to_string(jsonl_path)?;
-
-    let mut turns: Vec<TurnRecord> = Vec::new();
-    let mut user_turns: Vec<UserTurnRecord> = Vec::new();
-    let mut tool_results: Vec<ToolResultEventRecord> = Vec::new();
-    let mut relationships: Vec<SessionRelationshipRecord> = Vec::new();
-    let mut compactions: Vec<CompactionEvent> = Vec::new();
-    let mut stamps: Vec<Stamp> = Vec::new();
-
-    for line in raw.lines() {
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        // Tolerate malformed envelopes: a single bad line shouldn't
-        // wedge the SDK on open. The `burn.sqlite` mirror will be
-        // missing those records, but every well-formed line still
-        // lands.
-        let Ok(envelope) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        let kind = envelope.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+impl Snapshot {
+    fn push(&mut self, line: &str) -> Result<()> {
+        let mut envelope: serde_json::Value = serde_json::from_str(line)?;
         let mut record = envelope
-            .get("record")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null);
-        match kind {
-            "turn" => {
-                if let Ok(t) = serde_json::from_value::<TurnRecord>(record) {
-                    turns.push(t);
-                }
-            }
-            "user_turn" => {
-                if let Ok(u) = serde_json::from_value::<UserTurnRecord>(record) {
-                    user_turns.push(u);
-                }
-            }
-            "tool_result_event" => {
+            .get_mut("record")
+            .map(serde_json::Value::take)
+            .unwrap_or_default();
+        match envelope.get("kind").and_then(serde_json::Value::as_str) {
+            Some("turn") => self.turns.push(serde_json::from_value(record)?),
+            Some("user_turn") => self.user_turns.push(serde_json::from_value(record)?),
+            Some("tool_result_event") => {
                 normalize_tool_result_event(&mut record);
-                if let Ok(e) = serde_json::from_value::<ToolResultEventRecord>(record) {
-                    tool_results.push(e);
+                self.tool_results.push(serde_json::from_value(record)?);
+            }
+            Some("relationship") => self.relationships.push(serde_json::from_value(record)?),
+            Some("compaction") => self.compactions.push(serde_json::from_value(record)?),
+            Some("stamp") => {
+                let stamp: Stamp = serde_json::from_value(envelope)?;
+                if stamp.selector.is_empty() {
+                    return Err(LedgerError::Other("empty legacy stamp selector".into()));
                 }
+                self.stamps.push(stamp);
             }
-            "relationship" => {
-                if let Ok(r) = serde_json::from_value::<SessionRelationshipRecord>(record) {
-                    relationships.push(r);
-                }
+            // Older writers mixed content-sidecar records into the event log.
+            Some("text" | "tool_result") => {}
+            _ => return Err(LedgerError::Other("unrecognized legacy record".into())),
+        }
+        Ok(())
+    }
+
+    fn replay(mut self, tx: &Transaction<'_>) -> Result<()> {
+        // Only a turn snapshot can replace the existing mirror. In particular,
+        // a stamps export or a blank/truncated file cannot discard live turns.
+        if !self.turns.is_empty() {
+            for table in DERIVABLE_TABLES {
+                tx.execute(&format!("DELETE FROM {table}"), [])?;
             }
-            "compaction" => {
-                if let Ok(c) = serde_json::from_value::<CompactionEvent>(record) {
-                    compactions.push(c);
-                }
+            // The relayhistory watermark describes the deleted rows, including
+            // per-request inferences that the 1.x format cannot represent.
+            tx.execute(
+                "UPDATE archive_state SET upstream_cursors_json = '{}' WHERE id = 1",
+                [],
+            )?;
+        }
+        writer::append_turns(tx, &self.turns)?;
+        // Range selectors must resolve against the replacement turn order.
+        self.restore_stamps(tx)?;
+        writer::append_user_turns(tx, &self.user_turns)?;
+        writer::append_tool_result_events(tx, &self.tool_results)?;
+        writer::append_relationships(tx, &self.relationships)?;
+        writer::append_compactions(tx, &self.compactions)?;
+        crate::ledger::db::seed_last_write_from_events(tx)
+    }
+
+    fn restore_stamps(&mut self, tx: &Transaction<'_>) -> Result<()> {
+        // Keep every saved position. Interleaved sessions in a snapshot
+        // can legitimately put two equal rows next to each other on disk.
+        let existing = crate::ledger::reader::list_stamps(tx)?;
+        if !self.turns.is_empty() {
+            self.relationships
+                .extend(existing.iter().filter_map(writer::synthesize_relationship));
+        }
+        self.stamps.dedup();
+        for stamp in missing_stamps(tx, &existing, &self.stamps)? {
+            writer::insert_stamp(tx, stamp)?;
+            self.relationships
+                .extend(writer::synthesize_relationship(stamp));
+        }
+        Ok(())
+    }
+}
+
+/// Reuse saved occurrences in fold order. Once a stamp is appended, any
+/// subsequent override of the same tag must follow it, even when an older
+/// copy exists. Independent sessions and tags can still reuse their rows.
+fn missing_stamps<'a>(
+    tx: &Transaction<'_>,
+    existing: &[Stamp],
+    incoming: &'a [Stamp],
+) -> Result<Vec<&'a Stamp>> {
+    let mut saved = HashMap::<&Stamp, Vec<usize>>::new();
+    for (index, stamp) in existing.iter().enumerate().rev() {
+        saved.entry(stamp).or_default().push(index);
+    }
+    let mut ordered = HashMap::<&str, Vec<(&Stamp, usize)>>::new();
+    let mut missing = Vec::new();
+    for stamp in incoming {
+        let prior = ordered.entry(&stamp.ts).or_default();
+        let matched = match saved.get_mut(stamp) {
+            Some(positions) => saved_position(tx, stamp, positions, prior)?,
+            None => None,
+        };
+        if matched.is_none() {
+            missing.push(stamp);
+        }
+        // A new row follows every saved row.
+        prior.push((stamp, matched.unwrap_or(existing.len())));
+    }
+    Ok(missing)
+}
+
+/// Each saved position can be consumed once. Only a write that would
+/// move past a conflicting tag needs a selector intersection check.
+fn saved_position(
+    tx: &Transaction<'_>,
+    stamp: &Stamp,
+    positions: &mut Vec<usize>,
+    prior: &[(&Stamp, usize)],
+) -> Result<Option<usize>> {
+    'candidate: while let Some(index) = positions.pop() {
+        for &(earlier, bound) in prior {
+            if (bound..).contains(&index) {
+                continue;
             }
-            "stamp" => {
-                stamps.push(stamp_from_envelope(&envelope));
+            if earlier
+                .enrichment
+                .keys()
+                .any(|k| stamp.enrichment.contains_key(k))
+                && crate::ledger::stamp::share_turn(tx, earlier, stamp)?
+            {
+                continue 'candidate;
             }
-            _ => {
-                // Unknown kinds (`text`, `tool_result`, etc. emitted by
-                // older content-sidecar writers) are noise here — they
-                // belong to the content DB lifecycle, not the events DB.
-            }
+        }
+        return Ok(Some(index));
+    }
+    Ok(None)
+}
+
+fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {
+    let tx = burn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let raw = fs::read_to_string(jsonl_path)?;
+    let mut snapshot = Snapshot::default();
+    let mut malformed = false;
+    for line in raw.lines().map(str::trim).filter(|s| !s.is_empty()) {
+        if snapshot.push(line).is_err() {
+            malformed = true;
         }
     }
 
-    if !turns.is_empty() {
-        writer::append_turns(burn, &turns, writer::WriteOrigin::Replay)?;
+    // A fresh legacy import has always salvaged well-formed lines. Never
+    // replace an existing ledger with a partial or malformed snapshot.
+    if malformed {
+        for table in DERIVABLE_TABLES {
+            if tx.query_row(&format!("SELECT EXISTS(SELECT 1 FROM {table})"), [], |r| {
+                r.get::<_, bool>(0)
+            })? {
+                return Ok(());
+            }
+        }
     }
-    if !user_turns.is_empty() {
-        writer::append_user_turns(burn, &user_turns, writer::WriteOrigin::Replay)?;
-    }
-    if !tool_results.is_empty() {
-        writer::append_tool_result_events(burn, &tool_results, writer::WriteOrigin::Replay)?;
-    }
-    if !relationships.is_empty() {
-        writer::append_relationships(burn, &relationships, writer::WriteOrigin::Replay)?;
-    }
-    if !compactions.is_empty() {
-        writer::append_compactions(burn, &compactions, writer::WriteOrigin::Replay)?;
-    }
-    for s in &stamps {
-        writer::append_stamp(burn, s, writer::WriteOrigin::Replay)?;
-    }
-    // Rebuilding a historical mirror is not live ingestion. Seed from event
-    // time without replacing a newer live write clock or v7 migration seed.
-    crate::ledger::db::seed_last_write_from_events(burn)?;
+    snapshot.replay(&tx)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -254,29 +317,8 @@ fn normalize_tool_result_event(record: &mut serde_json::Value) {
     obj.entry("eventIndex").or_insert(serde_json::json!(0));
 }
 
-fn stamp_from_envelope(envelope: &serde_json::Value) -> Stamp {
-    Stamp {
-        ts: envelope
-            .get("ts")
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string(),
-        selector: serde_json::from_value(
-            envelope
-                .get("selector")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .unwrap_or_default(),
-        enrichment: serde_json::from_value(
-            envelope
-                .get("enrichment")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null),
-        )
-        .unwrap_or_default(),
-    }
-}
+#[cfg(test)]
+mod replay_tests;
 
 #[cfg(test)]
 mod tests {
@@ -290,7 +332,7 @@ mod tests {
     /// because turns whose content fields exactly match collapse under
     /// the writer's `content_fingerprint` dedup — tests need distinct
     /// `input` counts to keep two synthetic turns from merging.
-    fn turn_envelope_line(session: &str, message: &str, input: u64) -> String {
+    pub(super) fn turn_envelope_line(session: &str, message: &str, input: u64) -> String {
         let record = serde_json::json!({
             "v": 1,
             "source": "claude-code",
@@ -350,7 +392,7 @@ mod tests {
     /// Force a file's mtime via `File::set_modified` — stable since
     /// 1.75 and works on all OSes the workspace supports without an
     /// extra crate.
-    fn set_mtime(path: &Path, when: SystemTime) {
+    pub(super) fn set_mtime(path: &Path, when: SystemTime) {
         let f = fs::OpenOptions::new().write(true).open(path).unwrap();
         f.set_modified(when).unwrap();
     }
@@ -452,9 +494,9 @@ mod tests {
         let before = SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_millis() as u64;
+            .as_millis();
         handle.raw_mut().append_turns(&[live_turn]).unwrap();
-        assert!(handle.raw().last_write_at_ms().unwrap().unwrap() >= before);
+        assert!(u128::from(handle.raw().last_write_at_ms().unwrap().unwrap()) >= before);
     }
 
     #[test]

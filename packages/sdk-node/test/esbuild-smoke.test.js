@@ -6,17 +6,15 @@
 //      exports — `summary`, `ingest`, etc.) and references each verb.
 //   2. Run esbuild with the same options a real consumer would (Node ESM
 //      target, externals for native + Node builtins).
-//   3. Assert exit code 0 and no error output. We do *not* execute the
-//      bundle — that requires a real native binding (#247-a). The success
-//      condition here is "esbuild can resolve and bundle the facade"
-//      since that's where 99 % of bundling regressions surface.
+//   3. Import the bundle beside a stand-in binding.cjs and call a verb.
+//      All JS facade code must be included in the bundle.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const SDK_NODE_ROOT = resolve(__dirname, '..');
@@ -57,7 +55,7 @@ export const refs = {
 };
 `;
 
-test('esbuild bundles the @relayburn/sdk umbrella facade cleanly', async (t) => {
+test('esbuild bundles the SDK facade with only binding.cjs needed at runtime', async (t) => {
   // Prefer the locally hoisted esbuild (devDep on this package) so the test
   // works without a global install. Skip if it's not yet on disk — the
   // workspace install during CI puts it there.
@@ -100,6 +98,15 @@ test('esbuild bundles the @relayburn/sdk umbrella facade cleanly', async (t) => 
 
     assert.equal(result.errors.length, 0, `esbuild errors: ${JSON.stringify(result.errors)}`);
     assert.equal(result.warnings.length, 0, `esbuild warnings: ${JSON.stringify(result.warnings)}`);
+
+    writeFileSync(join(work, 'binding.cjs'), `
+      exports.summary = ({ session }) => ({ session, turnCount: 7n });
+    `);
+    const { refs } = await import(pathToFileURL(outFile).href);
+    assert.deepEqual(await refs.summary({ session: 'bundled' }), {
+      session: 'bundled',
+      turnCount: 7,
+    });
   } finally {
     rmSync(work, { recursive: true, force: true });
   }
