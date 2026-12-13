@@ -71,12 +71,15 @@ These changes landed after the npm preview.
 
 ## Commands
 
+**Back up both [ledger databases](repository-guide.md#local-data) before
+any rebuild or forced reset.** Both operations delete stored turns. Burn
+can restore only the history still available through relayhistory.
+
 - `burn ingest` updates the store and imports changed sessions.
-- `burn state rebuild all` clears derived rows and the import position.
-  Run `burn ingest` afterwards to repopulate them.
-- `burn state reset` previews a reset. Before using `--force`,
-  [export your stamps](repository-guide.md#burn-stamps). Agent logs
-  cannot restore these tags.
+- `burn state rebuild all` preserves stamps. Run `burn ingest` afterwards
+  to recover available sessions.
+- `burn state reset` previews a reset. Adding `--force` deletes stamps too.
+  [Exporting stamps](repository-guide.md#burn-stamps) backs up only tags.
 
 ## Environment
 

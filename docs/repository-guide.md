@@ -470,6 +470,12 @@ see [`@relayburn/mcp`](../packages/mcp/README.md).
 Start with `burn state status` to check database paths, row counts, and
 retention before rebuilding or deleting data.
 
+**Back up both [ledger databases](#local-data) before any rebuild or
+forced reset.** Every rebuild target deletes turns and content, even
+`rebuild classify`. A forced reset also deletes stamps. The next import
+can restore only sessions still available from the source. A stamp export
+contains only tags.
+
 | Subcommand or option | What it does |
 |---|---|
 | `burn state` or `burn state status` | Print status for indexes, content, classifier, and archive. |
@@ -487,9 +493,7 @@ retention before rebuilding or deleting data.
 | `burn state rebuild classify` | Drop derivable rows so the next ingest applies current classifier rules. |
 | `burn state prune --days 30` | Prune content older than 30 days. |
 
-Follow any `state rebuild` command with `burn ingest` to repopulate derived
-tables from the relayhistory store. Before a forced reset, back up
-tags with `burn stamps export`. Ingest cannot recover tags from agent logs.
+After a rebuild, run `burn ingest` to import available history again.
 
 ## `burn sessions`
 
@@ -545,8 +549,9 @@ burn update toggle-auto-update --off
 Burn stores usage and searchable session content in separate local SQLite
 databases. **By default, imported content can include prompts, responses,
 and tool output.** Set `RELAYBURN_CONTENT_STORE=off` before importing to
-disable content capture in Burn. This setting leaves the agent’s original
-files, existing data, and the separate 5.x relayhistory store in place.
+skip new text in `content.sqlite`. The events database still records tool
+targets, including Bash commands that may contain secrets. Existing data,
+agent logs, and the separate 5.x relayhistory store remain in place.
 
 | Path or setting | Purpose |
 |---|---|
@@ -558,9 +563,10 @@ files, existing data, and the separate 5.x relayhistory store in place.
 | `RELAYBURN_SQLITE_PATH` | Override the events database path. |
 | `RELAYBURN_CONTENT_PATH` | Override the content database path. |
 | `RELAYBURN_CONTENT_STORE=full\|hash-only\|off` | Control content payload storage. Defaults to `full`. |
-| `RELAYBURN_CONTENT_TTL_DAYS=<days\|forever>` | Content retention. Defaults to `90`. |
+| `RELAYBURN_CONTENT_TTL_DAYS=<days\|forever>` | Age threshold for `burn state prune`. Defaults to 90 days from import. |
 | `RELAYBURN_STALE_AFTER_HOURS=<n>` | Age after which reads warn that the ledger is stale. Defaults to `24`. Set `-1` to disable. |
 
+Run `burn state prune` to delete expired content. Pruning is manual.
 Use `burn state status` to check the active paths and retention settings.
 In 5.x, set both `RELAYBURN_HOME` and `AI_HIST_DB` to keep the ledger
 and the session store separate from another installation. SQLite may
@@ -583,9 +589,10 @@ Burn estimates USD from recorded usage and a bundled
 or provider rates can change what you pay. Missing prices can make totals
 incomplete. `burn measure` returns `null` for an unknown cost.
 
-Put custom rates in `models.dev.json` under your Burn directory.
-Burn looks up rates when you run a report, so you don’t need to import
-history again after a rate change.
+Put `models.dev.json` beside the events database, normally
+`~/.agentworkforce/burn/burn.sqlite`. If `RELAYBURN_SQLITE_PATH` points
+to `/data/usage.sqlite`, use `/data/models.dev.json`. Rerun the report
+to apply new rates without importing history again.
 
 On `main`, Burn applies long-context rates per Codex request when the
 breakdown accounts for the whole task. If only a multi-request total is
