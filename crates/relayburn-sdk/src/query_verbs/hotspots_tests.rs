@@ -5,6 +5,72 @@ use serde_json::json;
 use super::*;
 
 #[test]
+fn grouped_hotspots_only_charge_a_shared_sessions_output_to_the_calling_project() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();
+    for (project, index) in [("a", 0), ("b", 1)] {
+        let turn = serde_json::from_value(json!({
+            "v": 1, "source": "codex", "sessionId": "shared", "messageId": project,
+            "turnIndex": index, "ts": format!("2026-04-23T00:00:0{index}.000Z"),
+            "model": "gpt-5.4", "projectKey": project,
+            "usage": {"input": 10, "output": 1, "reasoning": 0, "cacheRead": 0,
+                      "cacheCreate5m": 0, "cacheCreate1h": 0},
+            "toolCalls": [{"id": format!("call-{project}"), "name": "Bash", "argsHash": project}],
+        }))
+        .unwrap();
+        handle.raw_mut().append_turns(&[turn]).unwrap();
+    }
+    let event = serde_json::from_value(json!({
+        "v": 1, "source": "codex", "sessionId": "shared", "toolUseId": "call-a",
+        "eventIndex": 0, "status": "completed", "eventSource": "function_call_output",
+        "contentLength": 400_000, "outputBytes": 400_000
+    }))
+    .unwrap();
+    handle
+        .raw_mut()
+        .append_tool_result_events(&[event])
+        .unwrap();
+    let user = serde_json::from_value(json!({
+        "v": 1, "source": "codex", "sessionId": "shared", "userUuid": "bridge",
+        "ts": "2026-04-23T00:00:00.500Z", "precedingMessageId": "a", "followingMessageId": "b",
+        "blocks": [
+            {"kind":"tool_result", "toolUseId":"call-a", "byteLen":400_000, "approxTokens":100_000},
+            {"kind":"text", "byteLen":20, "approxTokens":5}
+        ]
+    }))
+    .unwrap();
+    handle.raw_mut().append_user_turns(&[user]).unwrap();
+    for patterns in [Some(vec!["tool-output-bloat".into()]), None] {
+        let HotspotsResult::Project { rows } = handle
+            .hotspots(HotspotsOptions {
+                group_by: Some(HotspotsGroupBy::Project),
+                patterns,
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected projects")
+        };
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let is_a = row.project == "a";
+            match row.report {
+                HotspotsResult::Findings { findings, .. } => {
+                    assert_eq!(findings.len(), usize::from(is_a), "project {}", row.project);
+                }
+                HotspotsResult::Attribution(report) => {
+                    assert_eq!(
+                        report.sessions[0].attribution_method == AttributionMethod::Sized,
+                        is_a
+                    );
+                }
+                _ => panic!("expected findings or attribution"),
+            }
+        }
+    }
+}
+
+#[test]
 fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
     let dir = tempfile::tempdir().unwrap();
     let mut handle = Ledger::open(LedgerOpenOptions::with_home(dir.path())).unwrap();

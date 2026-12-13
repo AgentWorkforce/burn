@@ -4,7 +4,7 @@
 //! means. Most counters come from raw usage. Grok's normalized requests
 //! already account for overlap between its turn and inference streams.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use ai_hist::{BlockKind, Message, Role, SessionEvidence, SessionRequest, Source};
 use serde_json::Value;
@@ -47,11 +47,8 @@ pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> 
     let mut records = records_for_source(ev, billing);
     if let Some(key) = canonical_project(&ev.session) {
         for turn in &mut records.turns {
-            if turn.project_key.is_none()
-                || ev.session.project_key_method.as_deref() == Some("inherited")
-            {
-                turn.project_key = Some(key.to_owned());
-            }
+            // The checkout may have moved or changed remotes since capture.
+            turn.project_key = Some(key.to_owned());
         }
     }
     records
@@ -114,17 +111,33 @@ fn records_for_source(ev: &SessionEvidence, billing: &Billing) -> SessionRecords
     records
 }
 
-/// Relayhistory moves a turn's usage to `turn_usage` when the unified log
-/// supersedes it. Keep the chat and its tool calls, but only the log's
-/// inferences count as requests. An ordinary unmeasured reply still counts.
+/// Relayhistory demotes a superseded breakdown to `turn_usage`. A context
+/// snapshot has no breakdown to demote, so check its recorded turn window
+/// against the session's measured unified events. Keep chat and tools in both
+/// cases, but count only the log's inferences as requests.
 fn reconcile_grok_requests(ctx: &Context<'_>, records: &mut SessionRecords) {
+    let measured: BTreeSet<_> = ctx
+        .ev
+        .messages
+        .iter()
+        .filter(|m| {
+            m.usage
+                .as_ref()
+                .is_some_and(|u| u.accounting == ai_hist::UsageAccounting::PerRequest)
+        })
+        .flat_map(|m| &m.blocks)
+        .filter(|block| block.raw_kind.as_deref() == Some("unified_log_usage"))
+        .map(|block| block.ts_ms)
+        .collect();
     let superseded: HashSet<_> = ctx
         .ev
         .messages
         .iter()
         .filter_map(|message| {
             let raw = serde_json::from_str::<Value>(message.raw_usage()?).ok()?;
-            raw.get("turn_usage")?;
+            if !covered_grok_turn(&raw, &measured) {
+                return None;
+            }
             ctx.turn_id_of.get(message.message_id.as_deref()?)
         })
         .collect();
@@ -139,6 +152,25 @@ fn reconcile_grok_requests(ctx: &Context<'_>, records: &mut SessionRecords) {
     let mut inferences = records.inferences();
     inferences.retain(|i| !superseded.contains(&i.turn_id));
     records.inferences = Some(inferences);
+}
+
+fn covered_grok_turn(raw: &Value, measured: &BTreeSet<i64>) -> bool {
+    if measured.is_empty() || raw["source"] != "updates.jsonl" || raw.get("usage").is_some() {
+        return false;
+    }
+    if let Some(previous) = raw.get("turn_usage") {
+        // A demoted breakdown must itself contain valid Grok counters.
+        let prior = serde_json::json!({ "usage": previous });
+        return matches!(ai_hist::normalize_usage("grok", &prior), Ok(Some(_)));
+    }
+    if raw.get("context_total_tokens").is_none() {
+        return false;
+    }
+    let (Some(start), Some(end)) = (raw["turn_start_ms"].as_i64(), raw["turn_end_ms"].as_i64())
+    else {
+        return false;
+    };
+    start <= end && measured.range(start..=end).next().is_some()
 }
 
 fn relationship_source(source: SourceKind) -> RelationshipSourceKind {
@@ -329,11 +361,11 @@ impl<'a> Context<'a> {
                 SourceKind::Cursor | SourceKind::Grok => {
                     tools::canonical_target(&call.name, &input)
                 }
-                _ => (call.name.as_str(), pick_target(&call.name, &input)),
+                _ => (call.name.clone(), pick_target(&call.name, &input)),
             };
             let mut tool_call = ToolCall {
                 id: call.tool_use_id.clone(),
-                name: name.to_string(),
+                name,
                 target,
                 args_hash: args_hash(&input),
                 is_error: self
@@ -513,6 +545,26 @@ fn result_source(raw: Option<&str>) -> ToolResultEventSource {
 #[cfg(test)]
 mod result_tests {
     use super::*;
+
+    #[test]
+    fn malformed_grok_breakdowns_do_not_suppress_a_request() {
+        use serde_json::json;
+        let measured = BTreeSet::from([1000]);
+        for previous in [
+            Value::Null,
+            json!({}),
+            json!("bad"),
+            json!({"unrecognized": 3}),
+            json!({"inputTokens": -1}),
+            json!({"outputTokens": "bad"}),
+        ] {
+            let raw = json!({
+                "source": "updates.jsonl", "turn_usage": previous,
+                "context_total_tokens": 500, "turn_start_ms": 900, "turn_end_ms": 1100,
+            });
+            assert!(!covered_grok_turn(&raw, &measured), "{raw}");
+        }
+    }
 
     #[test]
     fn result_statuses_and_sources_read_as_recorded() {

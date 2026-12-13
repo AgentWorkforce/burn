@@ -180,7 +180,13 @@ fn stage_grok(roots: &ProviderRoots, path: &Path) -> Result<Target> {
     let name = session
         .file_name()
         .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
-    let dir = roots.grok.join("sessions/staged").join(name);
+    // When metadata omits the cwd, relayhistory decodes the enclosing
+    // project directory. Keep that component even for a copied session.
+    let project = session
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    let dir = roots.grok.join("sessions").join(project).join(name);
     fs::create_dir_all(&dir)?;
     link_or_copy(path, &dir.join("chat_history.jsonl"))?;
     for name in [
@@ -190,11 +196,48 @@ fn stage_grok(roots: &ProviderRoots, path: &Path) -> Result<Target> {
         "prompt_context.json",
     ] {
         let source = session.join(name);
-        if source.is_file() {
+        if grok_file_type(&source)?.is_some_and(|kind| kind.is_file()) {
             link_or_copy(&source, &dir.join(name))?;
         }
     }
+    stage_grok_subagents(&session.join("subagents"), &dir.join("subagents"))?;
     Ok(Target::Single(Source::Grok))
+}
+
+/// A missing sidecar is normal. Inspect links themselves, including the
+/// subagents directory, so a copied session cannot redirect metadata reads.
+fn grok_file_type(path: &Path) -> std::io::Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Only immediate JSON metadata belongs to this session. The child
+/// transcripts themselves live in the installation's sessions tree.
+fn stage_grok_subagents(src: &Path, dst: &Path) -> Result<()> {
+    if !grok_file_type(src)?.is_some_and(|kind| kind.is_dir()) {
+        return Ok(());
+    }
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|s| s != "json") {
+            continue;
+        }
+        let mut open = fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut input = open.open(entry.path())?;
+        let mut output = fs::File::create_new(dst.join(entry.file_name()))?;
+        std::io::copy(&mut input, &mut output)?;
+    }
+    Ok(())
 }
 
 fn stage_opencode(roots: &mut ProviderRoots, path: &Path) -> Result<Target> {

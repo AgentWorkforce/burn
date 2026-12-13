@@ -218,7 +218,8 @@ fn relationship_matches_count_requests() {
     };
     let root = report.root.unwrap();
     assert_eq!(root.self_tokens, 2105);
-    assert_eq!(root.cumulative_tokens, 3159);
+    // The four-byte message id m333 contributes 1,004 input and 50 output.
+    assert_eq!(root.cumulative_tokens, 2105 + 1004 + 50);
 }
 
 #[test]
@@ -445,5 +446,80 @@ fn project_rollup_uses_canonical_identity_then_path_and_counts_reasoning_once() 
             HotspotsResult::Attribution(_) => assert!(patterns.is_none()),
             _ => panic!("unexpected project report"),
         }
+    }
+}
+
+#[test]
+fn resumed_task_segments_count_once_across_summary_compare_and_buckets() {
+    let (_dir, mut handle) = handle();
+    let segments = [
+        turn(SourceKind::Codex, CODEX, "t1@10", "gpt-5.4", Some(4)),
+        turn(SourceKind::Codex, CODEX, "t1@200", "gpt-5.4", Some(5)),
+    ];
+    assert_eq!(handle.raw_mut().append_turns(&segments).unwrap(), 2);
+    let opts = || SummaryReportOptions {
+        per: CountUnit::Turn,
+        session: Some(CODEX.into()),
+        since: Some("2026-04-23T00:00:00Z".into()),
+        until: Some("2026-04-23T00:00:08Z".into()),
+        ..Default::default()
+    };
+    let report = grouped(&handle, opts());
+    assert_eq!(
+        (report.turn_count, report.requests, report.turn_records),
+        (2, 14, 4)
+    );
+    assert_eq!(report.rows[0].turns, 2);
+    let series = handle.summary_timeseries(opts(), 1).unwrap();
+    assert_eq!(series.buckets.iter().map(|b| b.turn_count).sum::<u64>(), 2);
+    let compare = || CompareOptions {
+        per: CountUnit::Turn,
+        session: Some(CODEX.into()),
+        min_sample: Some(1),
+        models: vec!["gpt-5.4".into(), "claude-sonnet-4-6".into()],
+        since: Some("2026-04-23T00:00:00Z".into()),
+        ..Default::default()
+    };
+    let result = handle.compare(compare()).unwrap();
+    assert_eq!(result.analyzed_turns, 2);
+    let cell = result.cells.iter().find(|c| c.turns > 0).unwrap();
+    assert!((cell.cost_per_turn.unwrap() - report.total_cost.total / 2.0).abs() < 0.000001);
+    let buckets = handle.compare_timeseries(compare(), 30 * 86_400).unwrap();
+    assert_eq!(
+        buckets
+            .buckets
+            .iter()
+            .map(|b| b.result.analyzed_turns)
+            .sum::<u64>(),
+        2
+    );
+    // A window or a session boundary resets the task identity.
+    let mut separate = segments;
+    separate[1].session_id = "different-session".into();
+    CountUnit::Turn.apply(separate.iter_mut());
+    assert_eq!(TurnRecord::total_requests(&separate), 2);
+}
+
+#[test]
+fn non_grouped_reports_reject_a_task_denominator() {
+    let (_dir, handle) = handle();
+    for mode in [
+        SummaryReportMode::ByTool,
+        SummaryReportMode::BySubagentType,
+        SummaryReportMode::ByRelationship { subagent: false },
+        SummaryReportMode::SubagentTree {
+            session_id: Some(CODEX.into()),
+        },
+    ] {
+        let err = handle
+            .summary_report(SummaryReportOptions {
+                mode,
+                per: CountUnit::Turn,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err
+            .to_string()
+            .contains("per turn requires a grouped summary"));
     }
 }

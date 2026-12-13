@@ -9,6 +9,55 @@ use crate::analyze::tool_output_bloat::ToolOutputBloat;
 use crate::analyze::{cache_expiry_to_finding, detect_cache_expiry, turn_id, CacheExpiry};
 use crate::reader::{CompactionEvent, ContentRecord, ToolResultEventRecord};
 
+/// A session can cross project boundaries. Tool output belongs to the
+/// calling project, even when delivered beside a prompt for another one.
+pub(super) fn retain_project_records(
+    turns: &[TurnRecord],
+    users: &mut Vec<UserTurnRecord>,
+    events: &mut Vec<ToolResultEventRecord>,
+) {
+    use crate::reader::UserTurnBlockKind;
+
+    let mut messages = HashSet::new();
+    let mut calls = HashSet::new();
+    for turn in turns {
+        let session = (turn.source, turn.session_id.as_str());
+        messages.insert((session, turn.message_id.as_str()));
+        for call in &turn.tool_calls {
+            if !call.id.is_empty() {
+                calls.insert((session, call.id.as_str()));
+            }
+        }
+    }
+    events.retain(|event| {
+        let session = (event.source, event.session_id.as_str());
+        if event.tool_use_id.is_empty() {
+            event
+                .message_id
+                .as_deref()
+                .is_some_and(|id| messages.contains(&(session, id)))
+        } else {
+            calls.contains(&(session, event.tool_use_id.as_str()))
+        }
+    });
+    users.retain_mut(|user| {
+        let session = (user.source, user.session_id.as_str());
+        let prompted = user
+            .following_message_id
+            .as_deref()
+            .or(user.preceding_message_id.as_deref())
+            .is_some_and(|id| messages.contains(&(session, id)));
+        user.blocks.retain(|block| match block.kind {
+            UserTurnBlockKind::Text => prompted,
+            UserTurnBlockKind::ToolResult => block
+                .tool_use_id
+                .as_deref()
+                .is_some_and(|id| calls.contains(&(session, id))),
+        });
+        !user.blocks.is_empty()
+    });
+}
+
 /// The non-turn records hotspot analyzers read.
 pub(crate) struct HotspotSideRecords<'a> {
     pub user_turns: &'a [UserTurnRecord],

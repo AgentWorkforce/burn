@@ -26,6 +26,10 @@ use super::super::{build_query, normalize_until};
 use super::*;
 
 pub(crate) fn build_summary_report_query(opts: &SummaryReportOptions) -> Result<Query> {
+    anyhow::ensure!(
+        opts.per == CountUnit::Request || opts.mode.axis().is_some(),
+        "per turn requires a grouped summary"
+    );
     let mut q = build_query(
         opts.session.as_deref(),
         opts.project.as_deref(),
@@ -67,11 +71,7 @@ pub(crate) fn normalize_summary_provider_filter(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    if providers.is_empty() {
-        None
-    } else {
-        Some(providers)
-    }
+    (!providers.is_empty()).then_some(providers)
 }
 
 pub(crate) fn filter_summary_enriched_turns(

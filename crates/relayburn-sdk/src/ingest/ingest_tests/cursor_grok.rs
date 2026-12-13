@@ -150,6 +150,50 @@ fn grok_context_is_never_billed_and_linked_children_keep_their_parent() {
 }
 
 #[test]
+fn grok_late_inferences_only_cover_context_in_their_turn_window() {
+    // The chat's turn spans 10:00:00 through 10:00:03 inclusive.
+    for (shell, reply, covered) in [("01.500", "03.000", true), ("03.001", "03.500", false)] {
+        let sandbox = Sandbox::new();
+        grok(&sandbox, "").unwrap();
+        let mut handle =
+            crate::Ledger::open(crate::LedgerOpenOptions::with_home(sandbox.ledger_home()))
+                .unwrap();
+        sandbox.ingest(handle.raw_mut());
+        let log = sandbox.home().join(".grok/logs");
+        fs::create_dir_all(&log).unwrap();
+        let entries = r#"{"ts":"2026-09-20T10:00:SHELLZ","pid":4242,"session_id":"grok-1","eventId":"inf1","model_id":"grok-4.5","usage":{"inputTokens":300,"outputTokens":10}}
+{"ts":"2026-09-20T10:00:REPLYZ","pid":4242,"session_id":"grok-1","eventId":"inf2","model_id":"grok-4.5","usage":{"inputTokens":400,"outputTokens":70}}
+"#;
+        fs::write(
+            log.join("unified.jsonl"),
+            entries.replace("SHELL", shell).replace("REPLY", reply),
+        )
+        .unwrap();
+        sandbox.ingest(handle.raw_mut());
+        let rows = turns(handle.raw(), "grok-1").unwrap();
+        let chat = rows.iter().find(|t| !t.tool_calls.is_empty()).unwrap();
+        assert_eq!(chat.tool_calls[0].name, "Bash");
+        assert_eq!(chat.request_count(), u64::from(!covered));
+        let inferences = handle
+            .raw()
+            .query_inferences(&Query::for_session("grok-1"))
+            .unwrap();
+        assert_eq!(inferences.len(), if covered { 2 } else { 3 });
+        let crate::SummaryReport::Grouped(report) =
+            handle.summary_report(Default::default()).unwrap()
+        else {
+            panic!("expected a grouped summary");
+        };
+        assert_eq!(report.requests, if covered { 2 } else { 3 });
+        assert_eq!(report.unpriced_turns, u64::from(!covered));
+        assert_eq!(
+            report.cost_per_request,
+            covered.then_some(report.total_cost.total / 2.0)
+        );
+    }
+}
+
+#[test]
 fn grok_measured_usage_excludes_cache_and_does_not_double_bill_reasoning() {
     let sandbox = Sandbox::new();
     let path = grok(&sandbox, MEASURED).unwrap();
@@ -222,6 +266,39 @@ fn grok_one_prose_reply_counts_once_when_its_inference_arrives_late() {
     assert_eq!(TurnRecord::total_requests(&rows), 1);
     assert_eq!(inferences.len(), 1);
     assert_eq!(inferences[0].usage.output, 150);
+}
+
+#[test]
+fn grok_reconciles_inferences_independently_of_the_turn_record() {
+    let sandbox = Sandbox::new();
+    grok(&sandbox, MEASURED).unwrap();
+    let mut ledger = sandbox.ledger();
+    sandbox.ingest(&mut ledger);
+    let rows = turns(&ledger, "grok-1").unwrap();
+    let query = Query::for_session("grok-1");
+    let expected = ledger.query_inferences(&query).unwrap();
+    assert_eq!(expected.len(), 1);
+
+    let mut stale = expected[0].clone();
+    stale.request_id.push_str("-obsolete");
+    ledger.append_inferences(&[stale]).unwrap();
+    assert_eq!(ledger.rewrite_turns(&rows, &expected).unwrap(), 1);
+    assert_eq!(ledger.query_inferences(&query).unwrap(), expected);
+
+    let mut changed = expected.clone();
+    changed[0].usage.output += 1;
+    assert_eq!(ledger.rewrite_turns(&rows, &changed).unwrap(), 1);
+    assert_eq!(ledger.query_inferences(&query).unwrap(), changed);
+    assert_eq!(ledger.rewrite_turns(&rows, &[]).unwrap(), 1);
+    assert!(ledger.query_inferences(&query).unwrap().is_empty());
+    assert_eq!(ledger.rewrite_turns(&rows, &expected).unwrap(), 1);
+    assert_eq!(ledger.query_inferences(&query).unwrap(), expected);
+
+    let conn = rusqlite::Connection::open(LedgerLayout::under(sandbox.ledger_home()).burn).unwrap();
+    conn.execute("UPDATE archive_state SET last_write_at_ms = 1", [])
+        .unwrap();
+    assert_eq!(ledger.rewrite_turns(&rows, &expected).unwrap(), 0);
+    assert_eq!(ledger.last_write_at_ms().unwrap(), Some(1));
 }
 
 #[test]

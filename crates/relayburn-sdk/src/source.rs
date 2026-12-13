@@ -126,6 +126,12 @@ pub(crate) fn records_query() -> ai_hist::SessionQuery {
     query
 }
 
+/// A settled portion of a still-open Codex task has a line-number suffix.
+pub(crate) fn codex_segment(id: &str) -> Option<(&str, u64)> {
+    let (task, line) = id.rsplit_once('@')?;
+    Some((task, line.parse().ok()?))
+}
+
 #[cfg(test)]
 mod tests {
     use ai_hist::EvidenceKind;

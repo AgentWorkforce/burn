@@ -30,13 +30,13 @@ fn serve(input: &str) -> Vec<Value> {
 fn stdio_distinguishes_missing_and_null_ids_and_recovers_from_bad_frames() {
     let responses = serve(concat!(
         " \t\r\n",
-        "{\"method\":\"notifications/initialized\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
         "{\n",
         "[]\n",
-        "{\"method\":42,\"id\":\"bad-method\"}\n",
-        "{\"id\":3}\n",
-        "{\"id\":null,\"method\":\"ping\"}\r\n",
-        "{\"id\":\"last\",\"method\":\"ping\"}",
+        "{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":\"bad-method\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}\r\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"last\",\"method\":\"ping\"}",
     ));
     assert_eq!(responses.len(), 6);
     for (response, (id, code)) in responses.iter().zip([
@@ -59,13 +59,47 @@ fn stdio_distinguishes_missing_and_null_ids_and_recovers_from_bad_frames() {
 }
 
 #[test]
+fn json_flag_keeps_stdio_failures_off_the_protocol_stream() {
+    let home = tempfile::tempdir().expect("temp ledger home");
+    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
+        .args(["--json", "--ledger-path"])
+        .arg(home.path())
+        .arg("mcp-server")
+        .write_stdin(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\xff\n".to_vec())
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let response: Value = serde_json::from_slice(&output.stdout).expect("only the ping response");
+    assert_eq!(response, json!({"jsonrpc":"2.0","id":1,"result":{}}));
+    assert!(!output.stderr.is_empty(), "expected a transport diagnostic");
+}
+
+#[test]
+fn json_flag_keeps_startup_failures_off_the_protocol_stream() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
+        .args(["--json", "--ledger-path"])
+        .arg(file.path())
+        .arg("mcp-server")
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    assert!(!output.stderr.is_empty(), "expected a startup diagnostic");
+}
+
+#[test]
 fn stdio_negotiates_protocol_and_defaults_omitted_tool_arguments() {
     let responses = serve(concat!(
-        r#"{"id":1,"method":"initialize","params":{"protocolVersion":"2026-01-01"}}"#,
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-01-01"}}"#,
         "\n",
-        r#"{"id":2,"method":"unexpected"}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"unexpected"}"#,
         "\n",
-        r#"{"id":3,"method":"tools/call","params":{"name":"burn__summary"}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"burn__summary"}}"#,
         "\n",
     ));
     assert_eq!(responses.len(), 3);
@@ -176,6 +210,11 @@ fn stdio_catalog_rejects_bad_input_and_keeps_serving() {
             "grok"
         ])
     );
+    let path_help = tools[7]["inputSchema"]["properties"]["path"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(path_help.contains("Cursor agent-transcripts/"));
+    assert!(path_help.contains("Grok CLI chat_history.jsonl"));
     assert_eq!(
         tools[6]["inputSchema"]["properties"]["models"]["minItems"],
         json!(2)

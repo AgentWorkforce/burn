@@ -39,13 +39,17 @@ const SERVER_NAME: &str = "relayburn-mcp";
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub(crate) fn run(globals: &GlobalArgs, args: McpServerArgs) -> i32 {
-    // Open the ledger up front so a config error fails loud before any
-    // MCP traffic flows. The handle is held by the tool dispatcher for
-    // the life of the server — one connection per process matches the
-    // TS server.
-    let handle = match open_handle(globals) {
+    // Reserve stdout for JSON-RPC frames even when invoked with --json.
+    let mut diagnostics = globals.clone();
+    diagnostics.json = false;
+    let opts = globals
+        .ledger_path
+        .as_deref()
+        .map(LedgerOpenOptions::with_home)
+        .unwrap_or_default();
+    let handle = match Ledger::open(opts) {
         Ok(h) => h,
-        Err(err) => return report_error(&err, globals),
+        Err(err) => return report_error(&err, &diagnostics),
     };
 
     let server = Server {
@@ -56,16 +60,8 @@ pub(crate) fn run(globals: &GlobalArgs, args: McpServerArgs) -> i32 {
 
     match server.run() {
         Ok(()) => 0,
-        Err(err) => report_error(&err, globals),
+        Err(err) => report_error(&err, &diagnostics),
     }
-}
-
-fn open_handle(globals: &GlobalArgs) -> anyhow::Result<LedgerHandle> {
-    let opts = match globals.ledger_path.as_deref() {
-        Some(h) => LedgerOpenOptions::with_home(h),
-        None => LedgerOpenOptions::default(),
-    };
-    Ledger::open(opts)
 }
 
 // ---------------------------------------------------------------------------

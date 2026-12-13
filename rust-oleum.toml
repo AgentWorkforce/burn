@@ -47,7 +47,7 @@ rust_roots = [
 ]
 
 [baseline]
-coverage_min_pct = 91.1
+coverage_min_pct = 91.2
 
 [baseline.file_loc]
 "crates/relayburn-cli/src/commands/compare.rs" = 684
@@ -344,7 +344,7 @@ coverage_min_pct = 91.1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/analyze/pricing.rs::resolve_tariff" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/ingest/pending_stamps.rs::list_pending_stamp_files_in" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/ledger/reader.rs#L584" = 1
-"clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/query_verbs/hotspots_tests.rs#L93" = 1
+"clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/query_verbs/hotspots_tests.rs#L159" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/reader/span_tree/claude.rs::build_subagent_node" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/session_analysis/findings.rs::context_findings" = 1
 "clippy::fn_params_excessive_bools@crates/relayburn-sdk/src/session_analysis/findings.rs::impact" = 1
@@ -1652,11 +1652,11 @@ coverage_min_pct = 91.1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L20" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L21" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L22" = 1
-"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L247" = 1
-"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L248" = 1
-"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L250" = 1
+"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L257" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L258" = 1
-"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L259" = 1
+"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L260" = 1
+"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L268" = 1
+"missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L269" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L27" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L28" = 1
 "missing_docs@crates/relayburn-sdk/src/query_verbs/compare.rs#L29" = 1

@@ -232,3 +232,40 @@ fn old_project_attribution_reaches_a_dormant_codex_child() {
     assert_eq!(count(&ledger), 2);
     assert_eq!(sandbox.ingest(&mut ledger).scanned_sessions, 0);
 }
+
+#[test]
+fn project_refresh_prefers_the_supplied_key_and_preserves_local_fallback() {
+    let sandbox = Sandbox::new();
+    let nested = "55555555-5555-5555-5555-555555555555";
+    sandbox.place(
+        "claude/nested-subagent.jsonl",
+        &format!(".claude/projects/-tmp-project/{nested}.jsonl"),
+    );
+    let mut ledger = sandbox.ledger();
+    sandbox.ingest(&mut ledger);
+    let mut turn = ledger
+        .query_turns(&Query::for_session(nested))
+        .unwrap()
+        .into_iter()
+        .find(|t| t.turn.subagent.is_some())
+        .unwrap()
+        .turn;
+    let local = "github.com/local/work";
+    let canonical = "github.com/example/root";
+    turn.project_key = Some(local.into());
+    for (key, expected) in [(Some(canonical), canonical), (None, local)] {
+        ledger
+            .refresh_projects(std::slice::from_ref(&turn), key)
+            .unwrap();
+        let matched = ledger
+            .query_turns(&Query {
+                project: Some(expected.into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(matched.len(), 1);
+        assert_eq!(matched[0].turn.project_key.as_deref(), Some(expected));
+        assert_eq!(matched[0].turn.project, turn.project);
+        assert_eq!(matched[0].turn.usage, turn.usage);
+    }
+}

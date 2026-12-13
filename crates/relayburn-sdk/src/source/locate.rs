@@ -232,6 +232,86 @@ mod tests {
     use crate::reader::Harness;
 
     #[test]
+    fn grok_file_analysis_preserves_the_encoded_project_without_cwd_metadata() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let session = home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fwork%20tree/grok-one");
+        std::fs::create_dir_all(&session)?;
+        let transcript = session.join("chat_history.jsonl");
+        std::fs::write(
+            &transcript,
+            r#"{"type":"user","content":"hello"}
+{"type":"assistant","model_id":"grok-4.5","content":"done"}
+"#,
+        )?;
+        std::fs::write(
+            session.join("summary.json"),
+            r#"{"info":{"id":"grok-one"}}"#,
+        )?;
+        let loaded = super::load_by_path(Harness::Grok, &transcript)?;
+        anyhow::ensure!(
+            loaded.evidence.session.cwd.as_deref() == Some("/tmp/work tree"),
+            "unexpected project {:?}",
+            loaded.evidence.session.cwd
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn grok_path_reads_only_direct_regular_subagent_metadata() -> anyhow::Result<()> {
+        use std::fs;
+        let home = tempfile::tempdir()?;
+        let session = home.path().join("%2Ftmp%2Fwork/parent");
+        let agents = session.join("subagents");
+        fs::create_dir_all(agents.join("nested"))?;
+        let transcript = session.join("chat_history.jsonl");
+        fs::write(
+            &transcript,
+            r#"{"type":"assistant","model_id":"grok-4.5","content":"done"}
+"#,
+        )?;
+        fs::write(session.join("summary.json"), r#"{"info":{"id":"parent"}}"#)?;
+        fs::write(
+            agents.join("agent.json"),
+            r#"{"session_id":"child","agent_type":"reviewer"}"#,
+        )?;
+        fs::write(agents.join("ignored.txt"), r#"{"session_id":"text"}"#)?;
+        let external = agents.join("nested/extra.json");
+        fs::write(&external, r#"{"session_id":"external"}"#)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&external, agents.join("link.json"))?;
+        let loaded = super::load_by_path(Harness::Grok, &transcript)?;
+        let linked: Vec<_> = loaded
+            .evidence
+            .relationships
+            .iter()
+            .filter(|edge| edge.relationship == "delegated")
+            .map(|edge| {
+                (
+                    edge.child_session_id.as_deref(),
+                    edge.child_agent_type.as_deref(),
+                )
+            })
+            .collect();
+        anyhow::ensure!(linked == [(Some("child"), Some("reviewer"))], "{linked:?}");
+        #[cfg(unix)]
+        {
+            let moved = home.path().join("outside");
+            fs::rename(&agents, &moved)?;
+            std::os::unix::fs::symlink(&moved, &agents)?;
+            let isolated = super::load_by_path(Harness::Grok, &transcript)?;
+            anyhow::ensure!(!isolated
+                .evidence
+                .relationships
+                .iter()
+                .any(|edge| edge.relationship == "delegated"));
+        }
+        Ok(())
+    }
+
+    #[test]
     fn only_a_transcript_naming_its_session_hydrates() {
         for ok in [
             HydrateStatus::Hydrated,

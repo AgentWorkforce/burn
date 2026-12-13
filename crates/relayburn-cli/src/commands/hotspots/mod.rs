@@ -90,8 +90,8 @@ pub struct HotspotsArgs {
     #[arg(long)]
     pub all: bool,
 
-    /// Group by a single dimension. Defaults to the full attribution
-    /// view. Choose bash, bash-verb, file, subagent or project.
+    /// Choose attribution (default), bash, bash-verb, file, subagent
+    /// or project.
     /// Project also groups findings and pattern reports.
     #[arg(long = "group-by", value_name = "DIM")]
     pub group_by: Option<String>,

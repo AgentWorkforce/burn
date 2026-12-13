@@ -37,7 +37,7 @@ impl Ledger {
             for turn in candidates {
                 changed += update.execute(params![
                     turn.project,
-                    turn.project_key,
+                    canonical.or(turn.project_key.as_deref()),
                     turn.source.wire_str(),
                     turn.session_id,
                     turn.message_id

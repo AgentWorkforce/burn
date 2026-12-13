@@ -134,18 +134,19 @@ fn fold_child(out: &mut SessionRecords, root_id: &str, sub: Subagent, child: Ses
         .collect();
     let kept = |message_id: &str| !dropped.contains(message_id);
     let start = out.turns.len() as u64;
+    // An inline sidechain or a row with no project can precede the
+    // first main-thread turn that identifies the root project.
+    let root_project = out
+        .turns
+        .iter()
+        .find(|t| t.subagent.is_none() && (t.project.is_some() || t.project_key.is_some()))
+        .map(|t| (t.project.clone(), t.project_key.clone()));
     let turns = child.turns.into_iter().filter(|t| kept(&t.message_id));
     for (turn_index, mut turn) in (start..).zip(turns) {
         turn.session_id = root_id.to_string();
-        // Sidecar paths can be scratch worktrees or entirely absent.
-        // Charge every depth of delegated work to the root project.
-        if let Some(root) = out
-            .turns
-            .first()
-            .filter(|t| t.subagent.is_none() && (t.project.is_some() || t.project_key.is_some()))
-        {
-            turn.project.clone_from(&root.project);
-            turn.project_key.clone_from(&root.project_key);
+        if let Some((project, key)) = &root_project {
+            turn.project.clone_from(project);
+            turn.project_key.clone_from(key);
         }
         turn.subagent = Some(sub.clone());
         turn.turn_index = turn_index;

@@ -28,7 +28,7 @@ pub(super) fn catalog_entry() -> Value {
             "properties": {
                 "harness": { "type": "string", "enum": ["claude-code", "claude", "codex", "opencode", "cursor", "grok"], "description": "Harness that recorded the session." },
                 "sessionId": { "type": "string", "description": "Session id, resolved through relayhistory. Omit to use the server registered session." },
-                "path": { "type": "string", "description": "Session artifact to analyze instead: a Claude Code or Codex transcript, or an OpenCode storage/session/<scope>/<id>.json." },
+                "path": { "type": "string", "description": "Analyze a Claude Code or Codex transcript, an OpenCode storage/session/<scope>/<id>.json file, a Cursor agent-transcripts/<id>/<id>.jsonl file, or a Grok CLI chat_history.jsonl file." },
                 "storeDbPath": { "type": "string", "description": "ai-hist database that resolves sessionId." },
                 "home": { "type": "string", "description": "Provider home searched for sessionId, instead of $HOME." },
                 "pricingPath": { "type": "string", "description": "models.dev-compatible pricing overlay." },

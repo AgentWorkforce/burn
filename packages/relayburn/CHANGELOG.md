@@ -4,9 +4,15 @@ All notable changes to `relayburn`.
 
 ## [Unreleased]
 
-- `burn ingest`, `analyze` and `measure` support Cursor and Grok CLI. Session lists show total tokens and avoid double-counting reasoning included in output.
-- Group summaries and time buckets by project or harness and hotspots by project. Choose Codex task counts with `--per turn` in `summary` and `compare`.
-- Explicit router IDs retain their provider and resolve underlying rates. Human search snippets preserve literal tags. The stdio server processes each request with one JSON parse.
+- `burn ingest`, `burn analyze` and `burn measure` support Cursor and Grok CLI sessions.
+- `burn sessions` shows the total tokens used by each session in the selected time window.
+- Summaries and session totals count reasoning tokens once when the harness includes them in output.
+- `burn summary` accepts `--group-by project` and `--group-by harness`, including with `--bucket`.
+- `burn hotspots --group-by project` separates attribution and findings by project.
+- Use `--per turn` in `burn summary` and `burn compare` to count Codex tasks. The default counts individual model requests.
+- Reports identify explicit OpenRouter, Together, Replicate and Groq routes and can use the underlying model rate when a router rate is unavailable.
+- `burn search --snippet` preserves literal tags in the original text.
+- `burn mcp-server` keeps startup and transport errors on stderr even with `--json`, so clients receive only JSON-RPC messages on stdout.
 - **Breaking:** `burn ingest` reads sessions through relayhistory: it syncs `~/.local/share/ai-hist/ai-history.db` (or `$AI_HIST_DB`, created on first use) and appends what changed. `BURN_CLAUDE_PROJECTS_DIR` is removed. See `docs/migrating-to-5.md`.
 - Ledgers now include Claude Code subagent spend, archived Codex threads, and OpenCode SQLite sessions.
 - `burn analyze` diagnoses one session's token spend — by id or `--path` — with explained, evidence-backed findings and no ledger; `--json` emits `burn.session-analysis.v1`.

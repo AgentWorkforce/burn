@@ -271,7 +271,11 @@ impl LedgerHandle {
         group_by: Option<HotspotsGroupBy>,
         patterns: Option<Vec<String>>,
     ) -> Result<HotspotsResult> {
-        let (user_turns, tool_result_events) = slice_side_records(self, turns, q.since.as_deref())?;
+        let (mut user_turns, mut tool_result_events) =
+            slice_side_records(self, turns, q.since.as_deref())?;
+        if group_by == Some(HotspotsGroupBy::Project) || q.project.is_some() {
+            compute::retain_project_records(turns, &mut user_turns, &mut tool_result_events);
+        }
         let side = HotspotSideRecords {
             user_turns: &user_turns,
             tool_result_events: &tool_result_events,

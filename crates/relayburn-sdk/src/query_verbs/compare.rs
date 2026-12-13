@@ -119,7 +119,6 @@ impl LedgerHandle {
         // `opts.models`, which also pre-seeds requested models that
         // produced zero turns as all-empty columns.
         let mut turns = self.inner.query_turns(&q)?;
-        opts.per.apply(turns.iter_mut().map(|t| &mut t.turn));
         if let Some(filter) = normalize_provider_filter(opts.provider) {
             turns.retain(|t| {
                 let provider = crate::analyze::provider_for(&t.turn).provider;
@@ -133,6 +132,7 @@ impl LedgerHandle {
             turns.retain(|t| has_minimum_fidelity(t.turn.fidelity.as_ref(), min_fidelity));
         }
 
+        opts.per.apply(turns.iter_mut().map(|t| &mut t.turn));
         let pricing = load_pricing_for_ledger(self);
         let table = build_compare_table(
             &turns,
@@ -184,13 +184,23 @@ impl LedgerHandle {
         }
 
         let mut turns = self.inner.query_turns(&q)?;
-        opts.per.apply(turns.iter_mut().map(|t| &mut t.turn));
         if let Some(filter) = normalize_provider_filter(opts.provider) {
             turns.retain(|t| {
                 let provider = crate::analyze::provider_for(&t.turn).provider;
                 filter.contains(&provider.to_ascii_lowercase())
             });
         }
+        // Leave the pre-gate fidelity population intact. Only visible
+        // segments can claim the count for a resumed Codex task.
+        opts.per.apply(
+            turns
+                .iter_mut()
+                .filter(|t| {
+                    min_fidelity == FidelityClass::Partial
+                        || has_minimum_fidelity(t.turn.fidelity.as_ref(), min_fidelity)
+                })
+                .map(|t| &mut t.turn),
+        );
         let pricing = load_pricing_for_ledger(self);
 
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.turn.ts)?;

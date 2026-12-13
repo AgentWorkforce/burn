@@ -30,8 +30,13 @@ impl CountUnit {
     /// is still a settlement row, never a separate model call or task.
     pub(crate) fn apply<'a>(self, turns: impl Iterator<Item = &'a mut TurnRecord>) {
         if self == Self::Turn {
+            // An idle Codex task can be billed in segments. Give its first
+            // visible segment the count, and keep each segment's own spend.
+            let mut seen = HashSet::new();
             for t in turns.filter(|t| t.source == SourceKind::Codex) {
-                t.request_count = None;
+                let task = crate::source::codex_segment(&t.message_id)
+                    .map_or(t.message_id.as_str(), |(id, _)| id);
+                t.request_count = Some(u64::from(seen.insert((t.session_id.as_str(), task))));
             }
         }
     }

@@ -23,6 +23,7 @@ use crate::ledger::fingerprint::{
 use crate::ledger::paths::is_valid_session_id;
 use crate::ledger::stamp::Stamp;
 
+mod grok;
 mod projects;
 
 /// Sortable monotonic application-clock token used to stamp `written_at`
@@ -144,6 +145,7 @@ pub(crate) fn rewrite_turns(
         return Ok(0);
     }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let changed_inferences = grok::changed_inferences(&tx, turns, inferences)?;
     let mut rewritten = std::collections::HashSet::new();
     {
         let mut update = tx.prepare(
@@ -151,12 +153,13 @@ pub(crate) fn rewrite_turns(
                  content_fingerprint = ?, stop_reason = ?, subagent_id = ?, request_count = ?
              WHERE source = ? AND session_id = ? AND message_id = ?
                AND (request_count IS NULL OR source = 'grok')
-               AND (source != 'grok' OR record_json IS NOT ?4)",
+               AND (source != 'grok' OR record_json IS NOT ?4 OR ?12)",
         )?;
         let mut clear = tx.prepare(
             "DELETE FROM inferences WHERE source = ? AND session_id = ? AND turn_id = ?",
         )?;
         for t in turns {
+            let key = (t.session_id.as_str(), t.message_id.as_str());
             let changed = update.execute(params![
                 t.ts,
                 t.project,
@@ -169,10 +172,11 @@ pub(crate) fn rewrite_turns(
                 t.source.wire_str(),
                 t.session_id,
                 t.message_id,
+                changed_inferences.contains(&key),
             ])?;
             if changed > 0 {
                 clear.execute(params![t.source.wire_str(), t.session_id, t.message_id])?;
-                rewritten.insert((t.session_id.as_str(), t.message_id.as_str()));
+                rewritten.insert(key);
             }
         }
     }

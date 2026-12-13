@@ -92,6 +92,8 @@ counts stored turns. A Codex task can make several requests. Use `--per turn`
 to count each task once in CLI `turns` (SDK `turnCount`) and the row totals. The `totalTokens`
 and cost totals stay the same. The `costPerRequest` field always uses the
 request count and is null when pricing is incomplete or there are no requests.
+If an idle Codex task resumes, its first segment in the selected window counts
+as a task. Each segment keeps its spend in its own time bucket.
 
 When turns in scope recorded a reasoning effort, the grouped summary adds a
 `reasoning effort` table (turns, tokens, reasoning tokens, cost per level;

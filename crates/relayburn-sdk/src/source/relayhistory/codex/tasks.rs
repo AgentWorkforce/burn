@@ -47,10 +47,8 @@ fn segment_id(turn_id: &str, line: u64) -> String {
 fn billed_cuts(billed: &HashSet<String>) -> HashMap<&str, Vec<u64>> {
     let mut cuts: HashMap<&str, Vec<u64>> = HashMap::new();
     for id in billed {
-        if let Some((turn_id, line)) = id.rsplit_once('@') {
-            if let Ok(line) = line.parse() {
-                cuts.entry(turn_id).or_default().push(line);
-            }
+        if let Some((turn_id, line)) = crate::source::codex_segment(id) {
+            cuts.entry(turn_id).or_default().push(line);
         }
     }
     for lines in cuts.values_mut() {
