@@ -4,6 +4,7 @@ use super::*;
 use crate::ledger::{Ledger, Query};
 use crate::source::fixtures::fixtures_root;
 use crate::{ingest_all, HistoryStoreOptions, IngestOptions};
+use std::collections::HashSet;
 use tempfile::TempDir;
 
 fn open(home: &Path) -> Result<Ledger> {
@@ -102,6 +103,53 @@ const STAMP: &str = r#"{"kind":"stamp","ts":"2025-01-02T00:00:00Z","selector":{"
 const COMPACTION: &str = r#"{"kind":"compaction","record":{"v":1,"source":"claude-code","sessionId":"a","ts":"2025-01-01T00:00:00Z"}}"#;
 
 #[test]
+fn waiting_importer_reads_the_snapshot_after_acquiring_the_write_lock() {
+    use std::sync::{mpsc, OnceLock};
+    use std::time::Duration;
+
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let mut ledger = open(home).unwrap();
+    let mut second = Connection::open(home.join("burn.sqlite")).unwrap();
+    let path = home.join("ledger.jsonl");
+    fs::write(&path, turn_envelope_line("a", "old", 10)).unwrap();
+    // SQLite's busy handler is a function pointer. Signal once the
+    // second importer actually contends for the writer, without relying
+    // on a sleep to put it in the right place.
+    static BLOCKED: OnceLock<mpsc::Sender<()>> = OnceLock::new();
+    let (send, recv) = mpsc::channel();
+    BLOCKED.set(send).unwrap();
+    second
+        .busy_handler(Some(|attempt| {
+            if attempt == 0 {
+                let _ = BLOCKED.get().unwrap().send(());
+            }
+            std::thread::sleep(Duration::from_millis(1));
+            attempt < 5000
+        }))
+        .unwrap();
+    let tx = ledger
+        .conns
+        .burn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .unwrap();
+    std::thread::scope(|scope| {
+        let delayed = scope.spawn(|| rebuild_from_jsonl(&mut second, &path));
+        recv.recv_timeout(Duration::from_secs(5)).unwrap();
+        let newer = turn_envelope_line("a", "new", 42);
+        fs::write(&path, &newer).unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.push(&newer).unwrap();
+        snapshot.replay(&tx).unwrap();
+        tx.commit().unwrap();
+        delayed.join().unwrap().unwrap();
+    });
+    let turns = ledger.query_turns(&Query::default()).unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0].turn.message_id, "new");
+}
+
+#[test]
 fn replay_rolls_back_every_table_and_the_cursor_on_a_late_sql_error() {
     let tmp = TempDir::new().unwrap();
     let home = tmp.path();
@@ -192,6 +240,43 @@ fn repeated_legacy_replay_keeps_live_stamps_and_order_without_duplicating_import
     assert_eq!(ledger.count_table("stamps").unwrap(), 6);
     assert_eq!(ledger.count_table("relationships").unwrap(), 4);
     assert_eq!(ledger.count_table("turns").unwrap(), 3);
+}
+
+#[test]
+fn replay_keeps_the_last_same_time_override_and_appends_only_new_occurrences() {
+    let tmp = TempDir::new().unwrap();
+    let home = tmp.path();
+    let turn = turn_envelope_line("a", "one", 1);
+    let a = STAMP.replace("child", "A");
+    let b = STAMP.replace("child", "B");
+    let mut snapshot = format!("{turn}\n{a}\n{b}\n{a}\n");
+    let check = |ledger: &Ledger, expected: &[&str]| {
+        let stamps = ledger.list_stamps().unwrap();
+        let ids: Vec<_> = stamps
+            .iter()
+            .map(|s| s.enrichment["agentId"].as_str())
+            .collect();
+        assert_eq!(ids, expected);
+        let turns = ledger.query_turns(&Query::default()).unwrap();
+        assert_eq!(turns[0].enrichment["agentId"], *expected.last().unwrap());
+    };
+
+    fs::write(home.join("ledger.jsonl"), &snapshot).unwrap();
+    let mut ledger = open(home).unwrap();
+    check(&ledger, &["A", "B", "A"]);
+    let live = serde_json::from_str(&STAMP.replace("child", "live")).unwrap();
+    ledger.append_stamp(&live).unwrap();
+    drop(ledger);
+
+    newer_snapshot(home, &snapshot);
+    check(&open(home).unwrap(), &["A", "B", "A", "live"]);
+    snapshot.push_str(&format!("{b}\n"));
+    for _ in 0..2 {
+        newer_snapshot(home, &snapshot);
+        let ledger = open(home).unwrap();
+        check(&ledger, &["A", "B", "A", "live", "B"]);
+        assert_eq!(ledger.count_table("relationships").unwrap(), 3);
+    }
 }
 
 #[test]

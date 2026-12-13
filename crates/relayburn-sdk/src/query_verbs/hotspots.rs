@@ -383,19 +383,33 @@ fn uses_claude_settings(turns: &[TurnRecord], opts: &HotspotsOptions) -> bool {
 }
 
 /// One project key may group multiple checkouts with different settings.
-/// Only attribute a static finding when all Claude turns share a known path.
+/// Resolve each distinct working directory once. A linked worktree has
+/// its own settings, even when it shares the main checkout's Git config.
 fn project_settings(turns: &[TurnRecord]) -> Vec<LoadedClaudeSettings> {
-    let mut paths = turns
+    let paths: Option<BTreeSet<_>> = turns
         .iter()
         .filter(|t| t.source == SourceKind::ClaudeCode)
-        .map(|t| t.project.as_deref().map(Path::new));
-    let Some(Some(path)) = paths.next() else {
+        .map(|t| {
+            t.project
+                .as_deref()
+                .map(Path::new)
+                .filter(|p| p.is_absolute())
+        })
+        .collect();
+    let Some(paths) = paths else {
         return Vec::new();
     };
-    if !path.is_absolute() || paths.any(|other| other != Some(path)) {
+    let mut roots = paths.into_iter().map(|path| {
+        let cwd = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        crate::analyze::overhead::nearest_git_root(&cwd).unwrap_or(cwd)
+    });
+    let Some(root) = roots.next() else {
+        return Vec::new();
+    };
+    if roots.any(|other| other != root) {
         return Vec::new();
     }
-    claude_settings(&crate::util::home_dir(), path)
+    claude_settings(&crate::util::home_dir(), &root)
 }
 
 /// The Claude settings a session run from `cwd` reads: the user's

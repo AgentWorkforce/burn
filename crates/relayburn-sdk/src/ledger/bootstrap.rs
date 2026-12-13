@@ -53,13 +53,11 @@
 //! (configured in `db.rs`) plus the `busy_timeout` we set there
 //! serialize peer writers without a user-space lockfile — the same
 //! design choice that let us drop the 1.x `lock.ts` module from the
-//! Rust port (see #259). Two concurrent `Ledger::open` callers that
-//! both observe a stale sqlite will each attempt the rebuild; the
-//! second will see an already-warm sqlite (mtime ≥ jsonl mtime) and
-//! skip. Worst case is one redundant rebuild, which is cheap and
-//! deterministic.
+//! Rust port (see #259). Two openers can both observe a stale mirror.
+//! Acquire the writer before reading the file so the waiting opener
+//! cannot replace the first opener's work with an older snapshot.
 
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -203,21 +201,31 @@ impl Snapshot {
             self.relationships
                 .extend(existing.iter().filter_map(writer::synthesize_relationship));
         }
-        // written_at orders live writes, so it cannot identify a legacy stamp.
-        // Compare decoded payloads, including selectors with no session id.
-        let mut known: HashSet<_> = existing.into_iter().collect();
-        for stamp in self.stamps.drain(..) {
-            if known.insert(stamp.clone()) {
-                writer::insert_stamp(tx, &stamp)?;
-                self.relationships
-                    .extend(writer::synthesize_relationship(&stamp));
+        // Stamps fold in (ts, written_at) order. Consume each saved occurrence
+        // at most once, in order, allowing live annotations between imports.
+        // A repeated A after B is an override, even if A and B share a ts.
+        let mut known: HashMap<_, _> = existing
+            .chunk_by(|a, b| a.ts == b.ts)
+            .map(|group| (group[0].ts.as_str(), group.iter()))
+            .collect();
+        self.stamps.dedup();
+        for stamp in &self.stamps {
+            if known
+                .get_mut(stamp.ts.as_str())
+                .is_some_and(|saved| saved.any(|s| s == stamp))
+            {
+                continue;
             }
+            writer::insert_stamp(tx, stamp)?;
+            self.relationships
+                .extend(writer::synthesize_relationship(stamp));
         }
         Ok(())
     }
 }
 
 fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {
+    let tx = burn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let raw = fs::read_to_string(jsonl_path)?;
     let mut snapshot = Snapshot::default();
     let mut malformed = false;
@@ -227,7 +235,6 @@ fn rebuild_from_jsonl(burn: &mut Connection, jsonl_path: &Path) -> Result<()> {
         }
     }
 
-    let tx = burn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     // A fresh legacy import has always salvaged well-formed lines. Never
     // replace an existing ledger with a partial or malformed snapshot.
     if malformed {

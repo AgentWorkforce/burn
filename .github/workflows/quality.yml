@@ -105,7 +105,9 @@ jobs:
     # full-suite number stays a target, not a per-PR gate.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    # A 202-mutation SDK diff completed 191 cases in an hour. Allow the
+    # remaining cases and the quality gate to finish on the same runner.
+    timeout-minutes: 90
     steps:
       - name: Checkout
         uses: actions/checkout@v6

@@ -1,6 +1,6 @@
-// Keep the platform-specific binding out of the ESM module graph. The
-// CommonJS entrypoint supplies these same functions to require() consumers.
+// Bundle the shared facade and resolve the platform-specific binding at runtime.
 import { createRequire } from 'node:module';
+import createFacade from './facade.cjs';
 
 const require = createRequire(import.meta.url);
 
@@ -34,4 +34,4 @@ export const {
   BurnErrorCode,
   OverheadFileKind,
   HotspotsGroupBy,
-} = require('./index.cjs');
+} = createFacade(require('./binding.cjs'));

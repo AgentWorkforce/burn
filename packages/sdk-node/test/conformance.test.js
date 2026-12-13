@@ -122,6 +122,28 @@ test('both entrypoints reject minSample values that N-API would round or wrap', 
   }
 });
 
+test('compare uses the validated minSample even when supplied by a getter', async (t) => {
+  const sdk = await loadNapiSdk(t);
+  if (!sdk) return;
+
+  const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-compare-getter-'));
+  t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
+  for (const api of [sdk, require('@relayburn/sdk')]) {
+    let reads = 0;
+    const result = await api.compare({
+      ledgerHome,
+      models: ['first', 'second'],
+      minFidelity: 'partial',
+      get minSample() {
+        return ++reads === 1 ? 5 : 2 ** 32;
+      },
+    });
+    assert.equal(reads, 1);
+    assert.equal(result.minSample, 5);
+    assert.equal(result.fidelity.minimum, 'partial');
+  }
+});
+
 test('compact summaries preserve unpriced usage and stop reasons on both entrypoints', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;

@@ -153,7 +153,7 @@ fn add_file(
     });
 }
 
-fn nearest_git_root(project_path: &Path) -> Option<PathBuf> {
+pub(crate) fn nearest_git_root(project_path: &Path) -> Option<PathBuf> {
     project_path
         .ancestors()
         .find(|dir| is_file(&dir.join(".git")) || dir.join(".git").is_dir())

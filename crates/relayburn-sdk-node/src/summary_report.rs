@@ -118,6 +118,34 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn compact_summary_only_omits_an_empty_unpriced_model_list() {
+        let mut raw = sdk::Summary {
+            total_tokens: 42,
+            total_cost: 0.0,
+            turn_count: 1,
+            context_efficiency: Default::default(),
+            by_tool: Vec::new(),
+            by_model: Vec::new(),
+            by_tag: None,
+            replacement_savings: None,
+            stop_reasons: Default::default(),
+            unpriced_turns: 1,
+            unpriced_models: vec!["unknown".into()],
+        };
+        raw.stop_reasons.end_turn = 1;
+        let mapped = crate::Summary::from(raw.clone());
+        assert_eq!(mapped.unpriced_models.unwrap(), ["unknown"]);
+        assert_eq!(crate::bigint_to_u64(mapped.unpriced_turns).unwrap(), 1);
+        assert_eq!(
+            crate::bigint_to_u64(mapped.stop_reasons.end_turn).unwrap(),
+            1
+        );
+        raw.unpriced_turns = 0;
+        raw.unpriced_models.clear();
+        assert!(crate::Summary::from(raw).unpriced_models.is_none());
+    }
+
+    #[test]
     fn report_options_parse_camel_case_fields() {
         let opts = summary_report_options_from_value(Some(json!({
             "since": "7d",
