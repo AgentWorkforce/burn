@@ -1,40 +1,74 @@
 # @relayburn/sdk
 
-Embeddable Relayburn SDK for Node.js. The package is a napi-rs facade over the
-Rust `relayburn-sdk` crate.
+Read token usage and estimated costs from local coding sessions in Node.js.
+The SDK calls Burn’s Rust library directly. You don’t need the CLI.
 
-The package resolves the native binding for your platform via
-`optionalDependencies`:
+```sh
+npm install @relayburn/sdk
+```
 
-| Platform | Package |
-|---|---|
-| darwin-arm64 (Apple Silicon) | `@relayburn/sdk-darwin-arm64` |
-| darwin-x64 (Intel Mac) | `@relayburn/sdk-darwin-x64` |
-| linux-arm64-gnu | `@relayburn/sdk-linux-arm64-gnu` |
-| linux-x64-gnu | `@relayburn/sdk-linux-x64-gnu` |
+Use Node.js 22+ on macOS or glibc Linux (arm64 or x64). Leave npm optional
+dependencies enabled for the native binding. Windows and musl builds are
+unavailable.
 
-Windows (`win32-x64-msvc`) is not yet shipped — see #247 follow-up.
+## Report costs by model
 
-## API Notes
+Save this as `report.mjs` and run `node report.mjs` on the machine with
+your session history.
 
-- Large u64 token counts may be `bigint`. napi-rs maps Rust `u64` to
-  JavaScript `BigInt`; the facade downcasts safe-range integers to `number`
-  and leaves larger values as `bigint`. The declarations widen these fields
-  to `number | bigint`.
-- `measureSession({ harness, inputPath })` parses exactly one caller-selected
-  session and returns `burn.session-metrics.v1`; it does not discover sessions
-  or open a ledger. Claude Code and Codex use transcript files. OpenCode uses
-  its selected session metadata file inside a complete storage tree and reads
-  only that session's message/part records.
-- `analyzeSession({ harness, sessionId })` or `analyzeSession({ harness, path })`
-  runs every burn analyzer over one session and returns
-  `burn.session-analysis.v1`: per-section results (each `available` with
-  `data`, or `unavailable` with a `reason`) and ranked `findings` that explain
-  what happened, why it costs tokens, the evidence, the impact, and a fix. It
-  needs no ledger; ids resolve through relayhistory (`storeDbPath`, `home`).
-- The SDK exposes read verbs such as `summary()`, `sessionCost()`,
-  `hotspots()`, `compare()`, `search()`, `exportLedger()`, and
-  `exportStamps()`.
-- Launchers can call `writePendingStamp({ harness, cwd, enrichment })`
-  before spawning Claude, Codex, or OpenCode, then run `ingest()` to fold
-  those generic enrichment tags onto the discovered turns.
+```js
+import { ingest, summary } from '@relayburn/sdk'
+
+await ingest()
+const report = await summary()
+console.table(report.byModel)
+```
+
+Each row contains `model`, `tokens`, and estimated `cost` in USD. For a
+weekly report, use `summary({ since: '7d' })`. If the CLI already runs
+`burn ingest --watch`, skip `ingest()` and read the same local database.
+
+To isolate an app’s data, pass the same `{ ledgerHome: '/path/to/ledger' }`
+to both calls. On 5.x, `ingest({ home, storeDbPath, ledgerHome })` takes
+three distinct paths. `home` contains the agent directories, `storeDbPath`
+points to the relayhistory database, and `ledgerHome` holds Burn’s reports.
+
+## Measure one transcript
+
+If your runner already has a file, skip discovery and the database. Save
+this as `measure.mjs` and run `node measure.mjs ./session.jsonl` with a
+Claude Code transcript.
+
+```js
+import { measureSession } from '@relayburn/sdk'
+
+const result = await measureSession({
+  harness: 'claude',
+  inputPath: process.argv[2],
+})
+console.log(result.usage, result.costUsdMicros)
+```
+
+`costUsdMicros` is in millionths of a US dollar. A `null` cost means
+pricing is incomplete. Large token counts can be `bigint`. Convert them
+to strings before serializing to JSON.
+
+## Choose an API
+
+| Goal | Function |
+| --- | --- |
+| Get one session’s totals | `sessionCost({ session: id })` |
+| Find expensive tools and files | `hotspots({ since: '7d' })` |
+| Search imported content | `search({ query: 'timeout' })` |
+| Tag the next session before launch | [`writePendingStamp()`](https://github.com/AgentWorkforce/burn/blob/main/docs/repository-guide.md#tag-sessions) |
+| Diagnose a transcript and get suggested fixes (5.x) | `analyzeSession({ harness: 'codex', path })` |
+| Price token counts you already have (5.x) | `priceUsage()` |
+
+Use `npm install @relayburn/sdk@next` for the 5.x preview. For exact
+options, see the types in your installed package. The
+[types on main](https://github.com/AgentWorkforce/burn/blob/main/packages/sdk-node/src/index.d.ts)
+also cover unreleased changes.
+
+[Versions and sources](https://github.com/AgentWorkforce/burn/blob/main/docs/repository-guide.md#versions)
+· [Storage and privacy](https://github.com/AgentWorkforce/burn/blob/main/docs/repository-guide.md#local-data)
+· [Migration guide](https://github.com/AgentWorkforce/burn/blob/main/docs/migrating-to-5.md)

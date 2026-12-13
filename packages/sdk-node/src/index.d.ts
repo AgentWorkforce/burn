@@ -1,13 +1,5 @@
-// Type surface for `@relayburn/sdk@2.x`.
-//
-// Mirrors the Rust SDK verb surface through the napi-rs facade, with
-// compatibility affordances for callers migrating from the 1.x JS SDK:
-//   - `bigint` is allowed alongside `number` for u64-typed token counts (the
-//     napi-rs binding emits `BigInt` for `u64`; the facade downcasts safe-range
-//     values at runtime).
-//   - Async fns return `Promise<T>` — the napi-rs binding uses `async fn`
-//     where the Rust SDK does, which is everywhere except the `Ledger.open`
-//     constructor.
+// Node.js types for @relayburn/sdk. The native binding returns u64 counts
+// as bigint. The facade converts values in the safe integer range to number.
 
 export interface LedgerOpenOptions { home?: string; contentHome?: string }
 /**
@@ -414,7 +406,7 @@ export declare function priceUsage(opts: PriceUsageOptions): Promise<UsagePrices
 export type MeasureSessionHarness = 'claude-code' | 'claude' | 'codex' | 'opencode' | 'cursor' | 'grok';
 export interface MeasureSessionOptions {
   /**
-   * Exact session source. Claude Code and Codex use transcript files.
+   * Claude Code, Codex, and Cursor use transcript files. Grok uses chat_history.jsonl.
    * OpenCode uses the selected session metadata file inside a complete storage tree.
    */
   inputPath: string;
