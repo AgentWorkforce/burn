@@ -360,6 +360,48 @@ fn load_and_detect_end_to_end() {
 // -------------------------------------------------------------------
 
 #[test]
+fn event_model_prefers_exact_message_then_first_turn_of_same_source_and_session() {
+    let mut turns = [
+        turn_with(SourceKind::Codex, "s", "m", 0, vec![]),
+        turn_with(SourceKind::ClaudeCode, "other", "m", 0, vec![]),
+        turn_with(SourceKind::ClaudeCode, "s", "first", 0, vec![]),
+        turn_with(SourceKind::ClaudeCode, "s", "m", 1, vec![]),
+    ];
+    for (turn, model) in turns.iter_mut().zip(["codex", "other", "first", "exact"]) {
+        turn.model = model.into();
+    }
+    let lookup = build_lookup(&[], &turns);
+    let model = |s: &str, mid: Option<&str>| event_model(&evt(s, "tu", 0, mid), &lookup);
+    assert_eq!(model("s", Some("m")), Some("exact"));
+    assert_eq!(model("s", Some("missing")), Some("first"));
+    assert_eq!(model("s", None), Some("first"));
+    assert_eq!(model("missing", Some("m")), None);
+}
+
+#[test]
+fn p95_uses_nearest_rank_on_unsorted_samples() {
+    assert_eq!(p95(&mut []), 0);
+    assert_eq!(p95(&mut [9]), 9);
+    for (size, expected) in [(19, 19), (20, 19), (21, 20), (40, 38)] {
+        let mut values: Vec<_> = (1..=size).rev().collect();
+        assert_eq!(p95(&mut values), expected);
+    }
+}
+
+#[test]
+fn observed_threshold_ignores_unsized_events_and_waits_for_twenty_samples() {
+    let lookup = ToolUseLookup::default();
+    let mut events = vec![evt("s", "tu", 0, None)];
+    for i in 1..=20 {
+        let mut event = evt("s", "tu", i, None);
+        event.content_length = Some(4 * (20_000 + i));
+        events.push(event);
+    }
+    assert_eq!(observed_threshold(&events[..20], &lookup), 15_000);
+    assert_eq!(observed_threshold(&events, &lookup), 20_019);
+}
+
+#[test]
 fn signal_b_flags_bash_above_threshold() {
     let pricing = load_builtin_pricing();
     let events = vec![evt("s1", "tu_a", 0, Some("m1"))];

@@ -142,6 +142,9 @@ fn import_one(
         return unchanged;
     }
     let billing = Billing {
+        grok_covered: Billing::grok_coverage(&evidence, || {
+            store.hydrate(&reference, Default::default()).ok()
+        }),
         now_ms: ctx.now_ms,
         billed: ledger.turn_message_ids(kind, &evidence.session.session_id)?,
     };
@@ -165,9 +168,16 @@ fn import_one(
         &records,
         &billing.billed,
     )?;
-    // Only Codex rows await request accounting; the check is scoped to them.
-    if ledger.awaits_request_accounting(&session.session_id)? {
+    // Grok's unified log can arrive after a turn. Relayhistory then
+    // replaces the turn's usage with the measured per-request breakdown.
+    // Refresh held rows before adding the new ones to avoid billing both.
+    if (source == Source::Grok && !billing.billed.is_empty())
+        || (source == Source::Codex && ledger.awaits_request_accounting(&session.session_id)?)
+    {
         ledger.rewrite_turns(&records.turns, &records.inferences())?;
+    }
+    if !billing.billed.is_empty() {
+        ledger.refresh_projects(project_updates(&records, &evidence.session))?;
     }
     let mut report = IngestReport {
         scanned_sessions: 1,
@@ -180,6 +190,18 @@ fn import_one(
     }
     append_derived(ledger, &records)?;
     Ok((report, records.pending))
+}
+
+/// Only reconsider main turns when we have captured project evidence.
+/// A folded child can also inherit its parent's path without a remote.
+fn project_updates<'a>(
+    records: &'a SessionRecords,
+    session: &ai_hist::CatalogSession,
+) -> impl Iterator<Item = &'a TurnRecord> {
+    let canonical = crate::source::canonical_project(session).is_some();
+    records.turns.iter().filter(move |t| {
+        canonical || (t.subagent.is_some() && (t.project_key.is_some() || t.project.is_some()))
+    })
 }
 
 /// Retire the turns a session holds that it copied from one it descends
@@ -249,6 +271,8 @@ fn resolve_stamps(
         Source::Claude => PendingStampHarness::Claude,
         Source::Codex => PendingStampHarness::Codex,
         Source::OpenCode => PendingStampHarness::Opencode,
+        Source::Cursor => PendingStampHarness::Cursor,
+        Source::Grok => PendingStampHarness::Grok,
         // No launcher stamps a session it cannot name before spawn.
         _ => return 0,
     };

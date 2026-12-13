@@ -26,6 +26,10 @@ use super::super::{build_query, normalize_until};
 use super::*;
 
 pub(crate) fn build_summary_report_query(opts: &SummaryReportOptions) -> Result<Query> {
+    anyhow::ensure!(
+        opts.per == CountUnit::Request || opts.mode.axis().is_some(),
+        "per turn requires a grouped summary"
+    );
     let mut q = build_query(
         opts.session.as_deref(),
         opts.project.as_deref(),
@@ -67,11 +71,7 @@ pub(crate) fn normalize_summary_provider_filter(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty())
         .collect();
-    if providers.is_empty() {
-        None
-    } else {
-        Some(providers)
-    }
+    (!providers.is_empty()).then_some(providers)
 }
 
 pub(crate) fn filter_summary_enriched_turns(
@@ -237,37 +237,20 @@ pub(crate) fn load_summary_content_for_quality(
 
 pub(crate) fn summary_aggregate_by_tag(
     enriched: &[EnrichedTurn],
+    turns: &[TurnRecord],
     tag_key: &str,
     pricing: &PricingTable,
 ) -> (Vec<UsageCostAggregateRow>, Vec<Option<String>>) {
     let mut by_value: HashMap<Option<String>, UsageCostAggregateRow> = HashMap::new();
     let mut order: Vec<Option<String>> = Vec::new();
-    for enriched in enriched {
+    for (enriched, t) in enriched.iter().zip(turns) {
         let value = enriched.enrichment.get(tag_key).cloned();
         let label = value.clone().unwrap_or_else(|| "(untagged)".to_string());
         let row = by_value.entry(value.clone()).or_insert_with(|| {
             order.push(value.clone());
             summary_empty_row(&label)
         });
-        row.turns += enriched.turn.request_count();
-        row.usage.input += enriched.turn.usage.input;
-        row.usage.output += enriched.turn.usage.output;
-        row.usage.reasoning += enriched.turn.usage.reasoning;
-        row.usage.cache_read += enriched.turn.usage.cache_read;
-        row.usage.cache_create_5m += enriched.turn.usage.cache_create_5m;
-        row.usage.cache_create_1h += enriched.turn.usage.cache_create_1h;
-        summary_accumulate_coverage(
-            &mut row.coverage,
-            enriched.turn.fidelity.as_ref().map(|f| &f.coverage),
-        );
-        if let Some(c) = cost_for_turn(&enriched.turn, pricing) {
-            row.cost.total += c.total;
-            row.cost.input += c.input;
-            row.cost.output += c.output;
-            row.cost.reasoning += c.reasoning;
-            row.cost.cache_read += c.cache_read;
-            row.cost.cache_create += c.cache_create;
-        }
+        add_to_row(row, t, pricing);
     }
 
     let mut pairs: Vec<(Option<String>, UsageCostAggregateRow)> = order
@@ -288,38 +271,18 @@ pub(crate) fn summary_aggregate_by_tag(
     (rows, values)
 }
 
-pub(crate) fn summary_aggregate_by_model(
+pub(crate) fn summary_aggregate_by_key(
     turns: &[TurnRecord],
     pricing: &PricingTable,
+    key_of: impl Fn(&TurnRecord) -> &str,
 ) -> Vec<UsageCostAggregateRow> {
-    let mut by_model: IndexMap<String, UsageCostAggregateRow> = IndexMap::new();
+    let mut by_key: IndexMap<&str, UsageCostAggregateRow> = IndexMap::new();
     for t in turns {
-        let key = if t.model.is_empty() {
-            "unknown".to_string()
-        } else {
-            t.model.clone()
-        };
-        let row = by_model
-            .entry(key.clone())
-            .or_insert_with(|| summary_empty_row(&key));
-        row.turns += t.request_count();
-        row.usage.input += t.usage.input;
-        row.usage.output += t.usage.output;
-        row.usage.reasoning += t.usage.reasoning;
-        row.usage.cache_read += t.usage.cache_read;
-        row.usage.cache_create_5m += t.usage.cache_create_5m;
-        row.usage.cache_create_1h += t.usage.cache_create_1h;
-        summary_accumulate_coverage(&mut row.coverage, t.fidelity.as_ref().map(|f| &f.coverage));
-        if let Some(c) = cost_for_turn(t, pricing) {
-            row.cost.total += c.total;
-            row.cost.input += c.input;
-            row.cost.output += c.output;
-            row.cost.reasoning += c.reasoning;
-            row.cost.cache_read += c.cache_read;
-            row.cost.cache_create += c.cache_create;
-        }
+        let key = key_of(t);
+        let row = by_key.entry(key).or_insert_with(|| summary_empty_row(key));
+        add_to_row(row, t, pricing);
     }
-    let mut rows: Vec<UsageCostAggregateRow> = by_model.into_values().collect();
+    let mut rows: Vec<UsageCostAggregateRow> = by_key.into_values().collect();
     rows.sort_by(|a, b| {
         b.cost
             .total
@@ -329,10 +292,31 @@ pub(crate) fn summary_aggregate_by_model(
     rows
 }
 
+fn add_to_row(row: &mut UsageCostAggregateRow, t: &TurnRecord, pricing: &PricingTable) {
+    row.total_tokens += crate::session_metrics::turn_total_tokens(t);
+    row.turns += t.request_count();
+    row.usage.input += t.usage.input;
+    row.usage.output += t.usage.output;
+    row.usage.reasoning += t.usage.reasoning;
+    row.usage.cache_read += t.usage.cache_read;
+    row.usage.cache_create_5m += t.usage.cache_create_5m;
+    row.usage.cache_create_1h += t.usage.cache_create_1h;
+    summary_accumulate_coverage(&mut row.coverage, t.fidelity.as_ref().map(|f| &f.coverage));
+    if let Some(c) = cost_for_turn(t, pricing) {
+        row.cost.total += c.total;
+        row.cost.input += c.input;
+        row.cost.output += c.output;
+        row.cost.reasoning += c.reasoning;
+        row.cost.cache_read += c.cache_read;
+        row.cost.cache_create += c.cache_create;
+    }
+}
+
 pub(crate) fn summary_provider_to_aggregate_row(p: ProviderAggregateRow) -> UsageCostAggregateRow {
     UsageCostAggregateRow {
         label: p.label,
         turns: p.turns,
+        total_tokens: p.total_tokens,
         usage: p.usage,
         cost: p.cost,
         coverage: p.coverage,
@@ -343,6 +327,7 @@ pub(crate) fn summary_empty_row(label: &str) -> UsageCostAggregateRow {
     UsageCostAggregateRow {
         label: label.to_string(),
         turns: 0,
+        total_tokens: 0,
         usage: Usage::default(),
         cost: CostBreakdown {
             model: label.to_string().into(),

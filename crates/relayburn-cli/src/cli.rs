@@ -134,9 +134,9 @@ pub enum Command {
 
 /// `burn search <query>` — full-text search over the content sidecar.
 ///
-/// The SDK always returns highlighted snippets. `--snippet` controls
-/// whether the human presenter includes them; JSON output always includes
-/// the raw snippet with `<b>...</b>` match markers.
+/// Use `--snippet` for excerpts in human output. JSON always includes
+/// snippets with `<b>...</b>` around matches and HTML entities for
+/// literal ampersands and angle brackets.
 #[derive(Debug, Clone, ClapArgs)]
 pub struct SearchArgs {
     /// FTS5 query. Supports phrases, boolean expressions, and prefix terms.
@@ -194,6 +194,10 @@ pub enum HarnessArg {
     ClaudeCode,
     Codex,
     Opencode,
+    /// Cursor agent transcript.
+    Cursor,
+    /// Grok CLI session.
+    Grok,
 }
 
 impl From<HarnessArg> for relayburn_sdk::Harness {
@@ -202,6 +206,8 @@ impl From<HarnessArg> for relayburn_sdk::Harness {
             HarnessArg::ClaudeCode => relayburn_sdk::Harness::ClaudeCode,
             HarnessArg::Codex => relayburn_sdk::Harness::Codex,
             HarnessArg::Opencode => relayburn_sdk::Harness::Opencode,
+            HarnessArg::Cursor => relayburn_sdk::Harness::Cursor,
+            HarnessArg::Grok => relayburn_sdk::Harness::Grok,
         }
     }
 }
@@ -333,6 +339,10 @@ pub struct McpServerArgs {
 /// models...`).
 #[derive(Debug, Clone, ClapArgs)]
 pub struct CompareArgs {
+    /// Compare cost per Codex request (default) or per task turn.
+    #[arg(long, default_value = "request", value_name = "request|turn")]
+    pub per: relayburn_sdk::CountUnit,
+
     /// Comma-separated model list (e.g. `claude-sonnet-4-6,claude-haiku-4-5`).
     /// Required at runtime — see the struct doc comment for the
     /// minimum-models contract.

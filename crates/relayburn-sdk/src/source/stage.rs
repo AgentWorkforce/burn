@@ -36,6 +36,8 @@ pub(crate) struct Staged {
 enum Target {
     /// A Claude transcript, hydrated by its path.
     Transcript(PathBuf),
+    /// The only session of this source in a throwaway provider home.
+    Single(Source),
     /// A session of `source` named by id.
     Session(Source, String),
     /// A Codex thread named by id, captured by a full sweep of the staged
@@ -51,6 +53,8 @@ pub(super) fn stage_path(harness: Harness, path: &Path) -> Result<Staged> {
         Harness::ClaudeCode => stage_claude(&mut roots, path)?,
         Harness::Codex => (false, stage_codex(&roots, path)?),
         Harness::Opencode => (false, stage_opencode(&mut roots, path)?),
+        Harness::Cursor => (false, stage_cursor(&roots, path)?),
+        Harness::Grok => (false, stage_grok(&roots, path)?),
     };
     Ok(Staged {
         dir,
@@ -75,6 +79,15 @@ impl Staged {
             Target::Session(source, id) => {
                 discover(store, *source)?;
                 SessionRef::id(*source, id)
+            }
+            Target::Single(source) => {
+                discover(store, *source)?;
+                let session = store
+                    .sessions(Default::default())
+                    .next()
+                    .transpose()?
+                    .ok_or_else(|| anyhow!("no {source} session in the selected artifact"))?;
+                SessionRef::id(*source, session.session_id)
             }
             Target::Thread(id) => {
                 store
@@ -132,6 +145,99 @@ fn stage_codex(roots: &ProviderRoots, path: &Path) -> Result<Target> {
     };
     link_or_copy(path, &day.join(name))?;
     Ok(Target::Thread(codex_session_id(path)?))
+}
+
+/// Preserve the encoded workspace name for transcripts in a Cursor install.
+fn stage_cursor(roots: &ProviderRoots, path: &Path) -> Result<Target> {
+    let id = path
+        .file_stem()
+        .ok_or_else(|| anyhow!("missing Cursor transcript name"))?;
+    let project = path
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| dir.ends_with("agent-transcripts"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name)
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    let dir = roots
+        .home
+        .join(".cursor/projects")
+        .join(project)
+        .join("agent-transcripts")
+        .join(id);
+    fs::create_dir_all(&dir)?;
+    link_or_copy(path, &dir.join(file_name(path)?))?;
+    Ok(Target::Single(Source::Cursor))
+}
+
+/// Stage only this session's artifacts. The installation-wide unified
+/// log belongs to store-based reads, outside the selected session.
+fn stage_grok(roots: &ProviderRoots, path: &Path) -> Result<Target> {
+    let session = path
+        .parent()
+        .filter(|_| path.ends_with("chat_history.jsonl"))
+        .ok_or_else(|| anyhow!("Grok input must be a session's chat_history.jsonl"))?;
+    let name = session
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    // When metadata omits the cwd, relayhistory decodes the enclosing
+    // project directory. Keep that component even for a copied session.
+    let project = session
+        .parent()
+        .and_then(Path::file_name)
+        .unwrap_or_else(|| std::ffi::OsStr::new("staged"));
+    let dir = roots.grok.join("sessions").join(project).join(name);
+    fs::create_dir_all(&dir)?;
+    link_or_copy(path, &dir.join("chat_history.jsonl"))?;
+    for name in [
+        "summary.json",
+        "updates.jsonl",
+        "signals.json",
+        "prompt_context.json",
+    ] {
+        let source = session.join(name);
+        if grok_file_type(&source)?.is_some_and(|kind| kind.is_file()) {
+            link_or_copy(&source, &dir.join(name))?;
+        }
+    }
+    stage_grok_subagents(&session.join("subagents"), &dir.join("subagents"))?;
+    Ok(Target::Single(Source::Grok))
+}
+
+/// A missing sidecar is normal. Inspect links themselves, including the
+/// subagents directory, so a copied session cannot redirect metadata reads.
+fn grok_file_type(path: &Path) -> std::io::Result<Option<fs::FileType>> {
+    match fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata.file_type())),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+/// Only immediate JSON metadata belongs to this session. The child
+/// transcripts themselves live in the installation's sessions tree.
+fn stage_grok_subagents(src: &Path, dst: &Path) -> Result<()> {
+    if !grok_file_type(src)?.is_some_and(|kind| kind.is_dir()) {
+        return Ok(());
+    }
+    fs::create_dir(dst)?;
+    for entry in fs::read_dir(src)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() || entry.path().extension().is_none_or(|s| s != "json") {
+            continue;
+        }
+        let mut open = fs::OpenOptions::new();
+        open.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            open.custom_flags(libc::O_NOFOLLOW);
+        }
+        let mut input = open.open(entry.path())?;
+        let mut output = fs::File::create_new(dst.join(entry.file_name()))?;
+        std::io::copy(&mut input, &mut output)?;
+    }
+    Ok(())
 }
 
 fn stage_opencode(roots: &mut ProviderRoots, path: &Path) -> Result<Target> {

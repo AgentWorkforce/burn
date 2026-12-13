@@ -304,7 +304,17 @@ pub fn mine_codex_slash_invocations(
 
 pub fn detect_ghost_surface(inputs: &GhostSurfaceInputs) -> Vec<GhostSurfaceFinding> {
     let adapters = default_ghost_adapters();
-    let refs: Vec<&dyn GhostSurfaceAdapter> = adapters.iter().map(|a| a.as_ref()).collect();
+    // An absent harness provides no evidence that its installed tools are unused.
+    let refs: Vec<&dyn GhostSurfaceAdapter> = adapters
+        .iter()
+        .filter(|a| {
+            inputs
+                .session_count_by_source
+                .get(&a.source())
+                .is_some_and(|&n| n > 0)
+        })
+        .map(|a| a.as_ref())
+        .collect();
     detect_ghost_surface_with_adapters(inputs, &refs)
 }
 

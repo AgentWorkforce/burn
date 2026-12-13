@@ -417,6 +417,13 @@ fn normalize_provider_filter(provider: Option<Vec<String>>) -> Option<ProviderFi
     (!filter.is_empty()).then_some(filter)
 }
 
+fn project_label(turn: &TurnRecord) -> &str {
+    turn.project_key
+        .as_deref()
+        .or(turn.project.as_deref())
+        .unwrap_or("(unknown project)")
+}
+
 mod summary;
 pub use summary::*;
 

@@ -60,6 +60,7 @@ pub(crate) const TAIL_GRACE_MS: i64 = 120_000;
 pub(crate) struct Billing {
     pub now_ms: i64,
     pub billed: HashSet<String>,
+    pub grok_covered: bool,
 }
 
 impl Billing {
@@ -79,6 +80,7 @@ impl Billing {
         Self {
             now_ms,
             billed: HashSet::new(),
+            grok_covered: false,
         }
     }
 }
@@ -109,7 +111,7 @@ pub(crate) use delegated::{
     claude_children, delegated_children, records_with_children, split_delegated,
     summary_subagent_counts,
 };
-pub(crate) use relayhistory::{records_from_evidence, source_kind};
+pub(crate) use relayhistory::{canonical_project, records_from_evidence, source_kind};
 
 /// The evidence burn derives records from: everything but the prompt log
 /// and commit links, which no record reads.
@@ -124,6 +126,12 @@ pub(crate) fn records_query() -> ai_hist::SessionQuery {
         EvidenceKind::SessionMarker,
     ]);
     query
+}
+
+/// A settled portion of a still-open Codex task has a line-number suffix.
+pub(crate) fn codex_segment(id: &str) -> Option<(&str, u64)> {
+    let (task, line) = id.rsplit_once('@')?;
+    Some((task, line.parse().ok()?))
 }
 
 #[cfg(test)]

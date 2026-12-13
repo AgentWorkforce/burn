@@ -17,12 +17,50 @@ pub(super) fn apply_edit_hashes(call: &mut ToolCall, input: &Value) {
     let hash = |key: &str| obj.get(key).and_then(Value::as_str).map(content_hash);
     match call.name.as_str() {
         "Edit" | "NotebookEdit" => {
-            call.edit_pre_hash = hash("old_string");
-            call.edit_post_hash = hash("new_string");
+            call.edit_pre_hash = hash("old_string").or_else(|| hash("old_str"));
+            call.edit_post_hash = hash("new_string").or_else(|| hash("new_str"));
         }
         "Write" => call.edit_post_hash = hash("content"),
         _ => {}
     }
+}
+
+fn mcp_tool_name(input: &Value) -> Option<String> {
+    let field = |keys: &[&str]| {
+        keys.iter()
+            .filter_map(|key| input.get(key)?.as_str().map(str::trim))
+            .find(|value| !value.is_empty())
+    };
+    let tool = field(&["toolName", "tool_name", "tool", "name"])?;
+    if let Some((server, tool_name)) = tool.strip_prefix("mcp__").and_then(|s| s.split_once("__")) {
+        if !server.is_empty() && !tool_name.is_empty() {
+            return Some(tool.to_owned());
+        }
+    }
+    let server = field(&["server", "serverName", "server_name"])?;
+    Some(format!("mcp__{server}__{tool}"))
+}
+
+/// Cursor's namespaced tools and Grok's command and path arguments.
+pub(super) fn canonical_target(name: &str, input: &Value) -> (String, Option<String>) {
+    let name = name.strip_prefix("functions.").unwrap_or(name);
+    if name == "CallMcpTool" {
+        if let Some(qualified) = mcp_tool_name(input) {
+            return (qualified, pick_target(name, input));
+        }
+    }
+    let name = crate::reader::normalize_tool_name(name);
+    let target = pick_target(name, input).or_else(|| {
+        let keys: &[&str] = match name {
+            "Read" | "Edit" | "Write" => &["path", "target_file", "relative_workspace_path"],
+            "Bash" => &["cmd"],
+            "Grep" | "WebFetch" => &["query"],
+            _ => &[],
+        };
+        keys.iter()
+            .find_map(|key| input.get(key)?.as_str().map(str::to_owned))
+    });
+    (name.to_owned(), target)
 }
 
 /// The argument that names what a call acts on.
@@ -70,6 +108,27 @@ mod tests {
             skill_name: None,
             replaced_tools: None,
             collapsed_calls: None,
+        }
+    }
+
+    #[test]
+    fn mcp_wrappers_keep_the_server_and_tool_when_known() {
+        for input in [
+            json!({"server": "docs", "toolName": "list_files"}),
+            json!({"server_name": "docs", "tool_name": "list_files"}),
+            json!({"server": "docs", "name": "list_files"}),
+            json!({"tool": "mcp__docs__list_files"}),
+        ] {
+            assert_eq!(
+                canonical_target("functions.CallMcpTool", &input).0,
+                "mcp__docs__list_files"
+            );
+        }
+        for input in [
+            json!({"server": "docs"}),
+            json!({"server": " ", "tool": "list_files"}),
+        ] {
+            assert_eq!(canonical_target("CallMcpTool", &input).0, "Mcp");
         }
     }
 

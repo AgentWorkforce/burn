@@ -13,6 +13,8 @@ const REPORT_CAPABILITIES: &[&str] = &[
     "summaryTimeseriesEnvelope",
     "summaryUntil",
     "summaryProviderGrouping",
+    "summaryProjectGrouping",
+    "summaryHarnessGrouping",
     "summaryTagGrouping",
     "summaryQuality",
     "summaryRelationships",

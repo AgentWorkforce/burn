@@ -496,6 +496,7 @@ fn billed_after(derived: &Derived, now_ms: i64) -> Billing {
     Billing {
         now_ms,
         billed: derived.turns.iter().map(|t| t.message_id.clone()).collect(),
+        ..Default::default()
     }
 }
 
@@ -598,6 +599,7 @@ fn a_billed_segment_the_rollout_has_not_passed_is_emitted_as_billed() {
     let ledger = Billing {
         now_ms: i64::MAX,
         billed: ["t1@50".to_string()].into(),
+        ..Default::default()
     };
     let mut ended = open_task();
     ended.push(marker(13, "task_complete", Some("t1"), Value::Null));
@@ -629,6 +631,7 @@ fn an_open_task_the_ledger_billed_closes_at_the_tail_without_waiting() {
     let ahead = Billing {
         now_ms: 12_001,
         billed: ["t1@50".to_string()].into(),
+        ..Default::default()
     };
     let derived = derive_at(open_task(), Vec::new(), &ahead);
     assert!(!derived.pending);
@@ -738,3 +741,14 @@ fn a_subagent_notification_falls_back_to_its_parent_call() {
 }
 
 mod requests;
+
+#[test]
+fn a_child_uses_its_inherited_project_key_even_with_a_local_cwd() {
+    let [start, stop] = task(10, "t");
+    let mut ev = evidence(vec![start, snapshot(11, 20, 0, 5), stop], vec![]);
+    ev.session.project_key = Some("github.com/team/parent".into());
+    ev.session.project_key_method = Some("inherited".into());
+    let result = crate::source::records_from_evidence(&ev, &Billing::settled());
+    assert_eq!(result.turns[0].project_key, ev.session.project_key);
+    assert_eq!(result.turns[0].project, ev.session.cwd);
+}

@@ -274,34 +274,8 @@ pub async fn ledger_freshness(
 // writePendingStamp
 // ---------------------------------------------------------------------------
 
-#[napi(string_enum)]
-pub enum PendingStampHarness {
-    #[napi(value = "claude")]
-    Claude,
-    #[napi(value = "codex")]
-    Codex,
-    #[napi(value = "opencode")]
-    Opencode,
-}
-
-impl From<PendingStampHarness> for sdk::PendingStampHarness {
-    fn from(h: PendingStampHarness) -> Self {
-        match h {
-            PendingStampHarness::Claude => sdk::PendingStampHarness::Claude,
-            PendingStampHarness::Codex => sdk::PendingStampHarness::Codex,
-            PendingStampHarness::Opencode => sdk::PendingStampHarness::Opencode,
-        }
-    }
-}
-
-fn harness_to_string(h: sdk::PendingStampHarness) -> String {
-    match h {
-        sdk::PendingStampHarness::Claude => "claude",
-        sdk::PendingStampHarness::Codex => "codex",
-        sdk::PendingStampHarness::Opencode => "opencode",
-    }
-    .to_string()
-}
+use session::harness_to_string;
+pub use session::PendingStampHarness;
 
 #[napi(object)]
 pub struct WritePendingStampOptions {
@@ -1013,6 +987,8 @@ pub fn overhead_trim(opts: Option<OverheadTrimOptions>) -> Result<BigIntPromotin
 
 #[napi(object)]
 pub struct CompareOptions {
+    /// Count individual model requests (default) or whole Codex tasks.
+    pub per: Option<String>,
     /// Required: at least two model names to compare.
     pub models: Vec<String>,
     pub session: Option<String>,
@@ -1036,6 +1012,12 @@ pub struct CompareOptions {
 #[napi(ts_return_type = "import('./index').CompareResult")]
 pub fn compare(opts: CompareOptions) -> Result<BigIntPromoting, BurnError> {
     let raw = sdk::CompareOptions {
+        per: opts
+            .per
+            .as_deref()
+            .unwrap_or("request")
+            .parse()
+            .map_err(|e: &str| NapiError::new(INVALID_ARGUMENT_ERROR_CODE, e.to_string()))?,
         models: opts.models,
         session: opts.session,
         project: opts.project,
@@ -1099,7 +1081,7 @@ pub struct SearchHit {
     pub source: String,
     /// FTS5 BM25 rank (lower = better match).
     pub rank: f64,
-    /// `<b>…</b>`-highlighted snippet around the matching tokens.
+    /// `<b>…</b>` marks matches. Source `&`, `<`, `>` use `&amp;`, `&lt;`, `&gt;`.
     pub snippet: String,
 }
 

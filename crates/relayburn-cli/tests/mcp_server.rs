@@ -1,3 +1,5 @@
+//! Exercise the MCP server over its line-delimited stdio transport.
+
 // Seal this test process away from the user's real stores before any test runs.
 use relayburn_test_seal as _;
 
@@ -5,9 +7,113 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+fn serve(input: &str) -> Vec<Value> {
+    let home = tempfile::tempdir().expect("temp ledger home");
+    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
+        .arg("--ledger-path")
+        .arg(home.path())
+        .arg("mcp-server")
+        .write_stdin(input)
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    String::from_utf8(output.stdout)
+        .expect("stdout is utf-8")
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("response is JSON"))
+        .collect()
+}
+
+#[test]
+fn stdio_distinguishes_missing_and_null_ids_and_recovers_from_bad_frames() {
+    let responses = serve(concat!(
+        " \t\r\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}\n",
+        "{\n",
+        "[]\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":42,\"id\":\"bad-method\"}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":null,\"method\":\"ping\"}\r\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":\"last\",\"method\":\"ping\"}",
+    ));
+    assert_eq!(responses.len(), 6);
+    for (response, (id, code)) in responses.iter().zip([
+        (Value::Null, -32700),
+        (Value::Null, -32600),
+        (json!("bad-method"), -32600),
+        (json!(3), -32600),
+    ]) {
+        assert_eq!(response.get("id"), Some(&id));
+        assert_eq!(response["error"]["code"], code);
+    }
+    assert_eq!(
+        responses[4],
+        json!({"jsonrpc":"2.0", "id":null, "result":{}})
+    );
+    assert_eq!(
+        responses[5],
+        json!({"jsonrpc":"2.0", "id":"last", "result":{}})
+    );
+}
+
+#[test]
+fn json_flag_keeps_stdio_failures_off_the_protocol_stream() {
+    let home = tempfile::tempdir().expect("temp ledger home");
+    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
+        .args(["--json", "--ledger-path"])
+        .arg(home.path())
+        .arg("mcp-server")
+        .write_stdin(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\xff\n".to_vec())
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .code(2)
+        .get_output()
+        .clone();
+    let response: Value = serde_json::from_slice(&output.stdout).expect("only the ping response");
+    assert_eq!(response, json!({"jsonrpc":"2.0","id":1,"result":{}}));
+    assert!(!output.stderr.is_empty(), "expected a transport diagnostic");
+}
+
+#[test]
+fn json_flag_keeps_startup_failures_off_the_protocol_stream() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
+        .args(["--json", "--ledger-path"])
+        .arg(file.path())
+        .arg("mcp-server")
+        .timeout(Duration::from_secs(10))
+        .assert()
+        .code(2)
+        .stdout("")
+        .get_output()
+        .clone();
+    assert!(!output.stderr.is_empty(), "expected a startup diagnostic");
+}
+
+#[test]
+fn stdio_negotiates_protocol_and_defaults_omitted_tool_arguments() {
+    let responses = serve(concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2026-01-01"}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"unexpected"}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"burn__summary"}}"#,
+        "\n",
+    ));
+    assert_eq!(responses.len(), 3);
+    assert_eq!(responses[0]["result"]["protocolVersion"], "2026-01-01");
+    assert_eq!(responses[1]["error"]["code"], -32601);
+    assert_eq!(
+        responses[1]["error"]["message"],
+        "method not found: unexpected"
+    );
+    assert_eq!(responses[2]["result"]["structuredContent"]["turnCount"], 0);
+}
+
 #[test]
 fn stdio_catalog_rejects_bad_input_and_keeps_serving() {
-    let home = tempfile::tempdir().expect("temp ledger home");
     let requests = [
         json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {} }),
         json!({
@@ -29,23 +135,7 @@ fn stdio_catalog_rejects_bad_input_and_keeps_serving() {
         .collect::<Vec<_>>()
         .join("\n")
         + "\n";
-    let output = assert_cmd::Command::new(env!("CARGO_BIN_EXE_burn"))
-        .args([
-            "--ledger-path",
-            home.path().to_str().expect("temp path is utf-8"),
-            "mcp-server",
-        ])
-        .write_stdin(input)
-        .timeout(Duration::from_secs(10))
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let responses: Vec<Value> = String::from_utf8(output.stdout)
-        .expect("stdout is utf-8")
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("response is JSON"))
-        .collect();
+    let responses = serve(&input);
     assert_eq!(responses.len(), 4, "one response per request");
     for (index, response) in responses.iter().enumerate() {
         assert_eq!(response["id"], json!(index + 1), "response {index}");
@@ -91,6 +181,7 @@ fn stdio_catalog_rejects_bad_input_and_keeps_serving() {
             "bash-verb",
             "file",
             "subagent",
+            "project",
             "findings"
         ])
     );
@@ -108,6 +199,22 @@ fn stdio_catalog_rejects_bad_input_and_keeps_serving() {
         })
     );
     assert_eq!(tools[6]["inputSchema"]["required"], json!(["models"]));
+    assert_eq!(
+        tools[7]["inputSchema"]["properties"]["harness"]["enum"],
+        json!([
+            "claude-code",
+            "claude",
+            "codex",
+            "opencode",
+            "cursor",
+            "grok"
+        ])
+    );
+    let path_help = tools[7]["inputSchema"]["properties"]["path"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(path_help.contains("Cursor agent-transcripts/"));
+    assert!(path_help.contains("Grok CLI chat_history.jsonl"));
     assert_eq!(
         tools[6]["inputSchema"]["properties"]["models"]["minItems"],
         json!(2)

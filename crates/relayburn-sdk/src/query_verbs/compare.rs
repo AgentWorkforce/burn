@@ -1,5 +1,7 @@
 use super::*;
 
+mod tasks;
+
 // ---------------------------------------------------------------------------
 // compare
 // ---------------------------------------------------------------------------
@@ -7,6 +9,9 @@ use super::*;
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CompareOptions {
+    /// Count individual model requests (default) or whole Codex tasks.
+    #[serde(default)]
+    pub per: CountUnit,
     pub models: Vec<String>,
     pub session: Option<String>,
     pub project: Option<String>,
@@ -129,6 +134,8 @@ impl LedgerHandle {
             turns.retain(|t| has_minimum_fidelity(t.turn.fidelity.as_ref(), min_fidelity));
         }
 
+        tasks::align(opts.per, turns.iter_mut().map(|t| &mut t.turn));
+        let analyzed = tasks::count(opts.per, &mut turns);
         let pricing = load_pricing_for_ledger(self);
         let table = build_compare_table(
             &turns,
@@ -140,7 +147,7 @@ impl LedgerHandle {
         );
         Ok(shape_compare_result(
             table,
-            turns.iter().map(|t| t.turn.request_count()).sum(),
+            analyzed,
             min_fidelity,
             fidelity_summary,
         ))
@@ -186,6 +193,18 @@ impl LedgerHandle {
                 filter.contains(&provider.to_ascii_lowercase())
             });
         }
+        // Leave the pre-gate fidelity population intact. Only visible
+        // segments can claim the count for a resumed Codex task.
+        tasks::align(
+            opts.per,
+            turns
+                .iter_mut()
+                .filter(|t| {
+                    min_fidelity == FidelityClass::Partial
+                        || has_minimum_fidelity(t.turn.fidelity.as_ref(), min_fidelity)
+                })
+                .map(|t| &mut t.turn),
+        );
         let pricing = load_pricing_for_ledger(self);
 
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.turn.ts)?;
@@ -205,6 +224,7 @@ impl LedgerHandle {
                 if min_fidelity != FidelityClass::Partial {
                     bturns.retain(|t| has_minimum_fidelity(t.turn.fidelity.as_ref(), min_fidelity));
                 }
+                let analyzed = tasks::count(opts.per, &mut bturns);
                 let table = build_compare_table(
                     &bturns,
                     &AnalyzeCompareOptions {
@@ -213,12 +233,7 @@ impl LedgerHandle {
                         min_sample,
                     },
                 );
-                let result = shape_compare_result(
-                    table,
-                    bturns.iter().map(|t| t.turn.request_count()).sum(),
-                    min_fidelity,
-                    fidelity_summary,
-                );
+                let result = shape_compare_result(table, analyzed, min_fidelity, fidelity_summary);
                 CompareBucket {
                     start: buckets.start_iso(i),
                     end: buckets.end_iso(i),

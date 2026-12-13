@@ -85,6 +85,68 @@ pub(super) fn format_subagents_line(s: &SubagentCounts) -> String {
     )
 }
 
+pub(super) fn grouped_table(report: &relayburn_sdk::SummaryGroupedReport) -> (String, bool) {
+    use super::human::{cell_is_partial, coverage_cell, grouped_cost_cell};
+    use relayburn_sdk::SummaryGroupBy;
+    let header_label = if report.group_by == SummaryGroupBy::Tag {
+        "value"
+    } else {
+        report.group_by.wire_str()
+    };
+    let mut header = vec![
+        header_label.to_string(),
+        "turns".into(),
+        "input".into(),
+        "output".into(),
+        "reasoning".into(),
+        "cacheRead".into(),
+        "cacheCreate".into(),
+        "cost".into(),
+    ];
+    let show_tokens = matches!(
+        report.group_by,
+        SummaryGroupBy::Project | SummaryGroupBy::Harness
+    );
+    if show_tokens {
+        header.insert(2, "tokens".into());
+    }
+    let mut rendered: Vec<Vec<String>> = vec![header];
+    let mut any_partial = false;
+    for r in &report.rows {
+        if cell_is_partial(&r.coverage.input)
+            || cell_is_partial(&r.coverage.output)
+            || cell_is_partial(&r.coverage.reasoning)
+            || cell_is_partial(&r.coverage.cache_read)
+            || cell_is_partial(&r.coverage.cache_create)
+        {
+            any_partial = true;
+        }
+        let mut row = vec![
+            r.label.clone(),
+            format_uint(r.turns),
+            coverage_cell(r.usage.input, &r.coverage.input),
+            coverage_cell(r.usage.output, &r.coverage.output),
+            coverage_cell(r.usage.reasoning, &r.coverage.reasoning),
+            coverage_cell(r.usage.cache_read, &r.coverage.cache_read),
+            coverage_cell(
+                r.usage.cache_create_5m + r.usage.cache_create_1h,
+                &r.coverage.cache_create,
+            ),
+            grouped_cost_cell(
+                report.group_by,
+                &report.unpriced_models,
+                &r.label,
+                r.cost.total,
+            ),
+        ];
+        if show_tokens {
+            row.insert(2, format_uint(r.total_tokens));
+        }
+        rendered.push(row);
+    }
+    (render_table(&rendered), any_partial)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -103,7 +103,21 @@ pub(crate) fn cost_for_usage(
 }
 
 pub fn cost_for_turn(turn: &TurnRecord, pricing: &PricingTable) -> Option<CostBreakdown> {
-    if has_measured_zero_usage(turn) {
+    // A superseded Grok chat row retains its tools and content. Its
+    // measured spend lives on the separate unified inference.
+    let superseded = turn.source == SourceKind::Grok && turn.request_count == Some(0);
+    // Cursor transcripts and Grok context snapshots often name a priced
+    // model without reporting the usage needed for a bill.
+    if !superseded
+        && matches!(turn.source, SourceKind::Cursor | SourceKind::Grok)
+        && turn
+            .fidelity
+            .as_ref()
+            .is_some_and(|f| !f.coverage.has_per_turn_usage())
+    {
+        return None;
+    }
+    if superseded || has_known_zero_usage(turn) {
         // Measured zero tokens cost $0 under any tariff, so the cost is known
         // even for models without one (e.g. Claude Code's `<synthetic>`
         // messages). Zero usage the reader did not measure stays unknown.
@@ -128,12 +142,16 @@ pub fn cost_for_turn(turn: &TurnRecord, pricing: &PricingTable) -> Option<CostBr
     cost_for_usage(&turn.usage, &turn.model, pricing, opts)
 }
 
-fn has_measured_zero_usage(turn: &TurnRecord) -> bool {
+fn has_known_zero_usage(turn: &TurnRecord) -> bool {
+    // An idle Codex segment has no bill. A resumed segment whose count
+    // was projected to zero can still carry tokens that must be priced.
+    let idle = turn.source == SourceKind::Codex && turn.request_count == Some(0);
     turn.usage == Usage::default()
-        && turn
-            .fidelity
-            .as_ref()
-            .is_some_and(|f| f.coverage.has_per_turn_usage())
+        && (idle
+            || turn
+                .fidelity
+                .as_ref()
+                .is_some_and(|f| f.coverage.has_per_turn_usage()))
 }
 
 /// Total USD cost of a single turn, treating an unpriced turn as `$0`.
@@ -206,12 +224,14 @@ fn reasoning_cost(
 /// Per-source reasoning-billing semantics override. Returning `None` means
 /// "defer to the model's `reasoning_mode`".
 ///
-/// - Codex and Copilot CLI: `output_tokens` / `outputTokens` already include
+/// - Codex, Grok and Copilot CLI: `output_tokens` / `outputTokens` already include
 ///   reasoning; never bill it on top.
 /// - Everyone else: defer to the model.
 pub(crate) fn reasoning_mode_for_source(source: SourceKind) -> Option<ReasoningMode> {
     match source {
-        SourceKind::Codex | SourceKind::CopilotCli => Some(ReasoningMode::IncludedInOutput),
+        SourceKind::Codex | SourceKind::CopilotCli | SourceKind::Grok => {
+            Some(ReasoningMode::IncludedInOutput)
+        }
         _ => None,
     }
 }
@@ -222,7 +242,7 @@ pub(crate) fn reasoning_in_output(source: SourceKind) -> bool {
     reasoning_mode_for_source(source) == Some(ReasoningMode::IncludedInOutput)
 }
 
-/// Shared lookup: direct match → alias → synthetic reattribution → generic
+/// Shared lookup: direct match → alias → router pricing and generic
 /// `provider/model` strip, each step preferring the tariff of the provider
 /// that bills `source`'s sessions. Every cost view prices through here so a
 /// turn costs the same in all of them.
@@ -239,19 +259,20 @@ pub fn lookup_model_rate<'a>(
     if let Some(via) = pricing_model_alias(model).and_then(rate) {
         return Some(via);
     }
-    let reattributed = resolve_provider(model);
-    if reattributed.normalized_model != model {
-        if let Some(via) = rate(&reattributed.normalized_model) {
-            return Some(via);
-        }
-    }
+    let routed = resolve_provider(model);
+    let router = match routed.provider.as_deref() {
+        Some("together") => Some("togetherai"),
+        other => other,
+    };
     let stripped = strip_provider_prefix(model);
-    if stripped != model {
-        if let Some(via) = rate(stripped) {
-            return Some(via);
-        }
-    }
-    None
+    let bare = Some(routed.normalized_model.as_str());
+    let unversioned = || stripped.rsplit_once(':').map(|(id, _)| id);
+    let candidates = match router {
+        Some("synthetic") | None => [bare, Some(stripped), None],
+        Some("replicate") => [Some(stripped), unversioned(), bare],
+        _ => [Some(stripped), bare, None],
+    };
+    pricing.routed_rate(model, candidates, billed_by.or(router))
 }
 
 fn pricing_model_alias(model: &str) -> Option<&'static str> {
@@ -264,23 +285,23 @@ fn pricing_model_alias(model: &str) -> Option<&'static str> {
     }
 }
 
-/// Count model requests ([`TurnRecord::request_count`], the unit of summary
-/// `turnCount`) whose cost is unknown because their model has no pricing
-/// entry, and collect the distinct model names, first-seen order. Used by
-/// summary surfaces to make pricing gaps visible instead of silently folding
-/// them in at $0.
+/// Count unpriced requests and list their distinct models in first-seen order.
 pub fn tally_unpriced(turns: &[TurnRecord], pricing: &PricingTable) -> (u64, Vec<String>) {
-    let mut count = 0u64;
-    let mut models: Vec<String> = Vec::new();
-    for t in turns {
-        if cost_for_turn(t, pricing).is_none() {
-            count += t.request_count();
-            if !models.iter().any(|m| m == &t.model) {
-                models.push(t.model.clone());
-            }
-        }
+    tally_unpriced_by(turns, pricing, TurnRecord::request_count)
+}
+
+pub(crate) fn tally_unpriced_by<'a>(
+    turns: &'a [TurnRecord],
+    pricing: &PricingTable,
+    mut weight: impl FnMut(&'a TurnRecord) -> u64,
+) -> (u64, Vec<String>) {
+    let mut count = 0;
+    let mut models = indexmap::IndexSet::new();
+    for t in turns.iter().filter(|t| cost_for_turn(t, pricing).is_none()) {
+        count += weight(t);
+        models.insert(t.model.as_str());
     }
-    (count, models)
+    (count, models.into_iter().map(str::to_owned).collect())
 }
 
 pub(crate) fn sum_costs<I, B>(costs: I) -> CostBreakdown
@@ -1066,5 +1087,37 @@ mod tests {
         let s = sum_costs(empty.iter());
         assert_eq!(s.model, "aggregate");
         assert_eq!(s.total, 0.0);
+    }
+
+    #[test]
+    fn replicate_checks_the_version_then_owner_then_bare_model() {
+        let table = crate::analyze::pricing::parse_pricing(
+            r#"{"replicate":{"models":{
+                "owner/model:012a":{"cost":{"input":4,"output":5}},
+                "owner/model":{"cost":{"input":2,"output":3}},
+                "model":{"cost":{"input":1,"output":2}}
+            }}}"#,
+        )
+        .unwrap();
+        let input = |id: &str| lookup_model_rate(id, None, &table).unwrap().input;
+        assert_eq!(input("replicate/owner/model:012a"), 4.0);
+        assert_eq!(input("replicate/owner/model:abcd"), 2.0);
+        assert_eq!(input("replicate/owner/model"), 2.0);
+        assert_eq!(input("replicate/other/model:abcd"), 1.0);
+        assert!(lookup_model_rate("replicate/owner/model:preview", None, &table).is_none());
+    }
+
+    #[test]
+    fn a_superseded_chat_record_adds_no_spend_or_missing_price() {
+        let mut row = with_coverage(
+            turn("unknown", Usage::default(), SourceKind::Grok),
+            false,
+            false,
+        );
+        let pricing = PricingTable::default();
+        assert!(cost_for_turn(&row, &pricing).is_none());
+        row.request_count = Some(0);
+        assert_eq!(cost_for_turn(&row, &pricing).unwrap().total, 0.0);
+        assert_eq!(tally_unpriced(&[row], &pricing), (0, vec![]));
     }
 }

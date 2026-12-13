@@ -161,6 +161,7 @@ fn session_table_rows(sessions: &[SessionListEntry]) -> Vec<Vec<String>> {
         "project".into(),
         "last seen".into(),
         "turns".into(),
+        "tokens".into(),
         "cost".into(),
     ]];
     for entry in sessions {
@@ -169,6 +170,7 @@ fn session_table_rows(sessions: &[SessionListEntry]) -> Vec<Vec<String>> {
             display_project(entry),
             format_last_seen(&entry.last_seen),
             format_uint(entry.turn_count),
+            format_uint(entry.total_tokens),
             format_usd(entry.total_cost_usd),
         ]);
     }
@@ -282,6 +284,7 @@ mod tests {
             started_at: "2026-04-23T00:00:00.000Z".into(),
             last_seen: "2026-04-23T00:00:00.000Z".into(),
             turn_count: 1,
+            total_tokens: 1456,
             total_cost_usd: 0.0,
             models: vec![],
         };
@@ -297,6 +300,7 @@ mod tests {
             started_at: "2026-05-08T11:00:00.000Z".into(),
             last_seen: "2026-05-08T12:23:00.000Z".into(),
             turn_count: 3,
+            total_tokens: 1456,
             total_cost_usd: 0.0123,
             models: vec![],
         };
@@ -304,9 +308,10 @@ mod tests {
         let rows = session_table_rows(&[entry]);
         assert_eq!(
             rows[0],
-            vec!["session", "project", "last seen", "turns", "cost"]
+            vec!["session", "project", "last seen", "turns", "tokens", "cost"]
         );
         assert_eq!(rows[1][0], long_id);
+        assert_eq!(rows[1][4], "1,456");
         assert_eq!(rows[1][2], "May 8, 2026 - 12:23pm");
     }
 
@@ -319,6 +324,7 @@ mod tests {
             started_at: "2026-04-23T00:00:00.000Z".into(),
             last_seen: "2026-04-23T00:00:00.000Z".into(),
             turn_count: 1,
+            total_tokens: 1456,
             total_cost_usd: 0.0,
             models: vec![],
         };

@@ -16,8 +16,52 @@ pub(crate) fn usage_from_raw(source: SourceKind, raw: Option<&str>) -> (Usage, C
     match source {
         SourceKind::Opencode => opencode(obj),
         SourceKind::CopilotCli => copilot_message(obj),
+        SourceKind::Cursor => cursor(obj),
         _ => anthropic(obj),
     }
+}
+
+/// Cursor may attach Anthropic-style usage to an assistant message.
+/// Treat absent, null and malformed counters as unknown.
+fn cursor(obj: &Map<String, Value>) -> (Usage, Coverage) {
+    let (usage, mut coverage) = anthropic(obj);
+    let reported = |name: &str| obj.get(name).is_some_and(Value::is_u64);
+    coverage.has_input_tokens = reported("input_tokens");
+    coverage.has_output_tokens = reported("output_tokens");
+    coverage.has_cache_read_tokens = reported("cache_read_input_tokens");
+    coverage.has_cache_create_tokens = reported("cache_creation_input_tokens")
+        || obj.get("cache_creation").is_some_and(|split| {
+            ["ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens"]
+                .iter()
+                .any(|key| split.get(key).is_some_and(Value::is_u64))
+        });
+    (usage, coverage)
+}
+
+/// Relayhistory settles overlapping Grok streams and excludes cache
+/// reads from input. Context-window occupancy is never billable usage.
+pub(super) fn grok_request(request: Option<&ai_hist::NormalizedUsage>) -> (Usage, Coverage) {
+    let Some(row) = request.filter(|row| row.accounting == ai_hist::UsageAccounting::PerRequest)
+    else {
+        return Default::default();
+    };
+    let usage = Usage {
+        input: row.input_tokens,
+        output: row.output_tokens,
+        reasoning: row.reasoning_tokens.unwrap_or_default(),
+        cache_read: row.cache_read_tokens,
+        cache_create_5m: row.cache_write_tokens,
+        cache_create_1h: 0,
+    };
+    let coverage = Coverage {
+        has_input_tokens: row.coverage.has_input_tokens,
+        has_output_tokens: row.coverage.has_output_tokens,
+        has_reasoning_tokens: row.coverage.has_reasoning_tokens,
+        has_cache_read_tokens: row.coverage.has_cache_read_tokens,
+        has_cache_create_tokens: row.coverage.has_cache_write_tokens,
+        ..Default::default()
+    };
+    (usage, coverage)
 }
 
 fn n(obj: &Map<String, Value>, key: &str) -> u64 {

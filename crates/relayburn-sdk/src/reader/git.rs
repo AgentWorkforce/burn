@@ -87,6 +87,28 @@ fn resolve_uncached(cwd: &str) -> ResolvedProject {
     }
 }
 
+/// A captured remote follows the checkout across subdirectories and
+/// linked worktrees, even if the remote has since changed or disappeared.
+pub(crate) fn same_checkout(start: &str, current: &str) -> bool {
+    let (start, current) = (Path::new(start), Path::new(current));
+    if start == current {
+        return true;
+    }
+    // A worktree's commondir typically ends in a relative "../..".
+    let common = |dir| find_git_dir(dir).map(|path| path.canonicalize().unwrap_or(path));
+    match (common(start), common(current)) {
+        (Some(a), Some(b)) => a == b,
+        // Offline replay may have neither checkout. Preserve the captured
+        // key for a descendant, never for a sibling or an escape via "..".
+        (None, None) => current.strip_prefix(start).is_ok_and(|suffix| {
+            suffix
+                .components()
+                .all(|c| matches!(c, std::path::Component::Normal(_)))
+        }),
+        _ => false,
+    }
+}
+
 fn find_git_dir(start: &Path) -> Option<PathBuf> {
     let mut dir: PathBuf = start.canonicalize().unwrap_or_else(|_| start.to_path_buf());
     for _ in 0..100 {
@@ -371,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn missing_checkout_preserves_only_its_own_descendants() {
+        let dir = tempdir().unwrap();
+        let start = dir.path().join("repo");
+        let root = start.to_string_lossy();
+        assert!(same_checkout(&root, &format!("{root}/src")));
+        assert!(!same_checkout(&root, &format!("{root}-other")));
+        assert!(!same_checkout(&root, &format!("{root}/../scratch")));
+        let submodule = start.join("vendor");
+        fs::create_dir_all(submodule.join(".git")).unwrap();
+        assert!(!same_checkout(&root, &submodule.to_string_lossy()));
+    }
+
+    #[test]
     fn resolve_project_worktree() {
         let resolver = ProjectResolver::new();
         let root = tempdir().unwrap();
@@ -393,6 +428,10 @@ mod tests {
         )
         .unwrap();
 
+        assert!(same_checkout(
+            &root.path().join("main").to_string_lossy(),
+            &worktree.to_string_lossy()
+        ));
         let got = resolver.resolve(&worktree.to_string_lossy());
         assert_eq!(got.project_key.as_deref(), Some("github.com/foo/bar"));
     }

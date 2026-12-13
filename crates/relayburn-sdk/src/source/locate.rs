@@ -55,6 +55,7 @@ pub struct HistoryStoreOptions {
 /// One session's evidence plus where it was read from.
 pub(crate) struct LoadedSession {
     pub evidence: SessionEvidence,
+    pub billing: super::Billing,
     /// Evidence of the Claude subagents the session delegated work to,
     /// nested ones included; see [`super::delegated`].
     pub children: Vec<SessionEvidence>,
@@ -83,6 +84,8 @@ pub(crate) fn source_of(harness: Harness) -> Source {
         Harness::ClaudeCode => Source::Claude,
         Harness::Codex => Source::Codex,
         Harness::Opencode => Source::OpenCode,
+        Harness::Cursor => Source::Cursor,
+        Harness::Grok => Source::Grok,
     }
 }
 
@@ -117,7 +120,7 @@ fn load_by_id(
 ) -> Result<LoadedSession> {
     let store = open_store(opts)?;
     let reference = SessionRef::id(source_of(harness), session_id);
-    hydrate_catalogued(&store, &reference).map_err(|error| {
+    let hydration = hydrate_catalogued(&store, &reference).map_err(|error| {
         anyhow!(
             "{harness} session {session_id} is not in the relayhistory store {} or under {}: {error}",
             store.db_path().display(),
@@ -126,6 +129,10 @@ fn load_by_id(
     })?;
     let evidence = read_evidence(&store, &reference)?;
     Ok(LoadedSession {
+        billing: super::Billing {
+            grok_covered: super::Billing::grok_coverage(&evidence, || hydration),
+            ..super::Billing::now()
+        },
         children: delegated_children(&store, &evidence)?,
         evidence,
         roots: Some(store.roots().clone()),
@@ -137,21 +144,25 @@ fn load_by_id(
 /// never catalogued it. Discovery leaves Codex subagent threads out of the
 /// catalog, so a Codex id discovery does not find is captured by a sweep of
 /// the Codex roots, which reads every thread in full.
-fn hydrate_catalogued(store: &SessionStore, reference: &SessionRef) -> Result<()> {
+fn hydrate_catalogued(
+    store: &SessionStore,
+    reference: &SessionRef,
+) -> Result<Option<ai_hist::HydrateReport>> {
     let hydrate = || store.hydrate(reference, HydrateOptions::default());
-    let status = match hydrate() {
+    let report = match hydrate() {
         Err(ai_hist::Error::SessionNotFound(_)) => {
             discover(store, reference.source())?;
             match hydrate() {
                 Err(ai_hist::Error::SessionNotFound(_)) if reference.source() == Source::Codex => {
-                    return sweep_codex(store, reference);
+                    return sweep_codex(store, reference).map(|()| None);
                 }
-                other => other?.status,
+                other => other?,
             }
         }
-        other => other?.status,
+        other => other?,
     };
-    check_hydrated(status)
+    check_hydrated(report.status)?;
+    Ok(Some(report))
 }
 
 fn sweep_codex(store: &SessionStore, reference: &SessionRef) -> Result<()> {
@@ -208,6 +219,7 @@ fn load_by_path(harness: Harness, path: &std::path::Path) -> Result<LoadedSessio
         .map_err(|error| anyhow!("read {harness} session from {}: {error:#}", path.display()))?;
     let evidence = read_evidence(&store, &reference)?;
     Ok(LoadedSession {
+        billing: super::Billing::now(),
         children: delegated_children(&store, &evidence)?,
         evidence,
         roots: staged.install_roots(),
@@ -228,6 +240,86 @@ mod tests {
     use super::{check_hydrated, load_session, open_existing_store, open_store};
     use super::{HistoryStoreOptions, SessionLocator};
     use crate::reader::Harness;
+
+    #[test]
+    fn grok_file_analysis_preserves_the_encoded_project_without_cwd_metadata() -> anyhow::Result<()>
+    {
+        let home = tempfile::tempdir()?;
+        let session = home
+            .path()
+            .join(".grok/sessions/%2Ftmp%2Fwork%20tree/grok-one");
+        std::fs::create_dir_all(&session)?;
+        let transcript = session.join("chat_history.jsonl");
+        std::fs::write(
+            &transcript,
+            r#"{"type":"user","content":"hello"}
+{"type":"assistant","model_id":"grok-4.5","content":"done"}
+"#,
+        )?;
+        std::fs::write(
+            session.join("summary.json"),
+            r#"{"info":{"id":"grok-one"}}"#,
+        )?;
+        let loaded = super::load_by_path(Harness::Grok, &transcript)?;
+        anyhow::ensure!(
+            loaded.evidence.session.cwd.as_deref() == Some("/tmp/work tree"),
+            "unexpected project {:?}",
+            loaded.evidence.session.cwd
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn grok_path_reads_only_direct_regular_subagent_metadata() -> anyhow::Result<()> {
+        use std::fs;
+        let home = tempfile::tempdir()?;
+        let session = home.path().join("%2Ftmp%2Fwork/parent");
+        let agents = session.join("subagents");
+        fs::create_dir_all(agents.join("nested"))?;
+        let transcript = session.join("chat_history.jsonl");
+        fs::write(
+            &transcript,
+            r#"{"type":"assistant","model_id":"grok-4.5","content":"done"}
+"#,
+        )?;
+        fs::write(session.join("summary.json"), r#"{"info":{"id":"parent"}}"#)?;
+        fs::write(
+            agents.join("agent.json"),
+            r#"{"session_id":"child","agent_type":"reviewer"}"#,
+        )?;
+        fs::write(agents.join("ignored.txt"), r#"{"session_id":"text"}"#)?;
+        let external = agents.join("nested/extra.json");
+        fs::write(&external, r#"{"session_id":"external"}"#)?;
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&external, agents.join("link.json"))?;
+        let loaded = super::load_by_path(Harness::Grok, &transcript)?;
+        let linked: Vec<_> = loaded
+            .evidence
+            .relationships
+            .iter()
+            .filter(|edge| edge.relationship == "delegated")
+            .map(|edge| {
+                (
+                    edge.child_session_id.as_deref(),
+                    edge.child_agent_type.as_deref(),
+                )
+            })
+            .collect();
+        anyhow::ensure!(linked == [(Some("child"), Some("reviewer"))], "{linked:?}");
+        #[cfg(unix)]
+        {
+            let moved = home.path().join("outside");
+            fs::rename(&agents, &moved)?;
+            std::os::unix::fs::symlink(&moved, &agents)?;
+            let isolated = super::load_by_path(Harness::Grok, &transcript)?;
+            anyhow::ensure!(!isolated
+                .evidence
+                .relationships
+                .iter()
+                .any(|edge| edge.relationship == "delegated"));
+        }
+        Ok(())
+    }
 
     #[test]
     fn only_a_transcript_naming_its_session_hydrates() {

@@ -44,6 +44,20 @@ pub(super) fn emit_summary_timeseries(
     for bucket in &series.buckets {
         unpriced_turns += bucket.unpriced_turns;
         crate::render::stdout::writeln_stdout(&format_timeseries_bucket_line(bucket))?;
+        if matches!(
+            bucket.group_by,
+            SummaryGroupBy::Project | SummaryGroupBy::Harness
+        ) {
+            for row in &bucket.rows {
+                crate::render::stdout::writeln_stdout(&format!(
+                    "  {}  {} turns  {} tok  {}",
+                    row.label,
+                    format_uint(row.turns),
+                    format_uint(row.total_tokens),
+                    format_usd(row.cost.total),
+                ))?;
+            }
+        }
     }
     warn_unpriced_usage(unpriced_turns, &[], pricing_override);
     Ok(0)
@@ -62,7 +76,10 @@ pub(super) fn format_timeseries_bucket_line(bucket: &SummaryBucket) -> String {
 }
 
 pub(super) fn format_bucket_cost(bucket: &SummaryBucket) -> String {
-    if bucket.turn_count > 0 && bucket.unpriced_turns >= bucket.turn_count {
+    if bucket.unpriced_turns > 0
+        && bucket.unpriced_turns >= bucket.turn_count
+        && bucket.total_cost.total == 0.0
+    {
         "unpriced".to_string()
     } else if bucket.unpriced_turns > 0 {
         format!(
@@ -99,6 +116,7 @@ pub(super) fn grouped_json_value(
             };
             let obj = row.as_object_mut().unwrap();
             obj.insert("turns".into(), json!(r.turns));
+            obj.insert("totalTokens".into(), json!(r.total_tokens));
             obj.insert(
                 "usage".into(),
                 json!({
@@ -124,6 +142,9 @@ pub(super) fn grouped_json_value(
         }),
     );
     payload.insert("turns".into(), json!(report.turn_count));
+    payload.insert("turnRecords".into(), json!(report.turn_records));
+    payload.insert("requests".into(), json!(report.requests));
+    payload.insert("costPerRequest".into(), json!(report.cost_per_request));
     payload.insert("contextEfficiency".into(), json!(report.context_efficiency));
     payload.insert(
         "totalCost".into(),

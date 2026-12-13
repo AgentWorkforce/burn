@@ -2,9 +2,8 @@
 
 burn 5 reads every session through
 [relayhistory](https://github.com/AgentWorkforce/relayhistory)'s session store
-instead of parsing harness logs itself. Commands, flags, ledger location and
-report shapes are unchanged; what changes is where sessions come from and a
-few numbers that were wrong before.
+instead of parsing harness logs itself. The ledger stays in place. The new reports add grouping
+options and token counts, and the new sources can change your totals.
 
 ## What changes for users
 
@@ -19,6 +18,15 @@ few numbers that were wrong before.
 - **GitHub Copilot CLI sessions are read.** Copilot's session journals
   (`~/.copilot/session-state/<id>/events.jsonl`) are ingested retroactively as
   `copilot-cli` turns, with no exporter to enable.
+- **Cursor and Grok CLI sessions are included.** Burn checks existing store
+  entries on upgrade. Missing usage and context-only counters remain unpriced.
+- **Delegated work rolls up to its parent project.** The next ingest also checks
+  previously imported sidecars and sessions with an inherited project key. It
+  updates project attribution when the store still holds the evidence.
+- **Reasoning tokens count once.** Codex, Copilot CLI and Grok include
+  reasoning in output. Summaries and session lists use that convention.
+- **Search snippets escape literal markup.** Match markers remain `<b>` and
+  `</b>`. Remove or render them before decoding `&lt;`, `&gt;` and `&amp;`.
 - **Archived Codex threads are read.** Rollouts Codex moved to
   `~/.codex/archived_sessions/` are ingested like live ones.
 - **Codex usage comes from each response's raw token snapshot**, and a Codex

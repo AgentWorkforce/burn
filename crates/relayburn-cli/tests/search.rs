@@ -63,6 +63,25 @@ fn search_human_finds_seeded_content_with_context_and_snippet() {
 }
 
 #[test]
+fn search_preserves_literal_html_in_human_and_json_output() {
+    let text = "<b>already tagged</b> & needle";
+    let home = seeded_home(&[content("ses_search_alpha", "msg_1", text)]);
+    let path = home.path().to_str().unwrap();
+    burn()
+        .args(["--ledger-path", path, "search", "needle", "--snippet"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(text));
+    let output = burn()
+        .args(["--json", "--ledger-path", path, "search", "needle"])
+        .assert()
+        .success();
+    let json: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    let snippet = json["hits"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("&lt;b&gt;already tagged&lt;/b&gt; &amp; <b>needle</b>"));
+}
+
+#[test]
 fn search_no_hits_is_a_successful_clear_result() {
     let home = seeded_home(&[content("ses_search_alpha", "msg_1", "haystack")]);
 

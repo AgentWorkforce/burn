@@ -11,7 +11,7 @@ use predicates::prelude::*;
 const CODEX_PROJECT_BUDGET: usize = 32 * 1024;
 
 /// `repo/AGENTS.md` consumes all but 200 bytes of Codex's budget, so Codex
-/// injects only a prefix of `repo/sub/AGENTS.md` while OpenCode injects it
+/// injects only a prefix of `repo/sub/AGENTS.md` while Grok and OpenCode inject it
 /// whole. HOME is sealed and `--kind agents-md` drops Claude's ancestor walk.
 fn fixture() -> (tempfile::TempDir, std::path::PathBuf) {
     let tmp = tempfile::TempDir::new().expect("temp dir");
@@ -61,7 +61,10 @@ fn report_renders_each_row_with_its_own_metadata() {
         .collect();
     assert_eq!(sub_rows.len(), 2, "{stdout}");
     assert!(sub_rows[0].ends_with("applies to: codex"), "{stdout}");
-    assert!(sub_rows[1].ends_with("applies to: opencode"), "{stdout}");
+    assert!(
+        sub_rows[1].ends_with("applies to: grok, opencode"),
+        "{stdout}"
+    );
     assert_ne!(
         sub_rows[0].split(" — ").nth(1),
         sub_rows[1].split(" — ").nth(1),
@@ -81,6 +84,6 @@ fn trim_groups_recommendations_per_row() {
             "# === AGENTS.md (applies to: codex) ===",
         ))
         .stdout(predicate::str::contains(
-            "# === AGENTS.md (applies to: opencode) ===",
+            "# === AGENTS.md (applies to: grok, opencode) ===",
         ));
 }

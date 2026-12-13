@@ -1031,6 +1031,71 @@ fn caps_sibling_persistence_at_turns_actual_cache_read() {
 }
 
 #[test]
+fn unpriced_input_only_turns_attribute_tokens_without_charging_dollars() {
+    use crate::reader::{Coverage, Fidelity, UsageGranularity};
+    let pricing = load_builtin_pricing();
+    for (source, model) in [
+        (SourceKind::Cursor, "gpt-5"),
+        (SourceKind::Grok, "grok-4.5"),
+    ] {
+        let emit = turn(
+            "s",
+            "emit",
+            0,
+            "",
+            model,
+            empty_usage(),
+            vec![tc("read", "Read", Some("x"))],
+            source,
+        );
+        let mut payer = turn(
+            "s",
+            "pay",
+            1,
+            "",
+            model,
+            Usage {
+                input: 1000,
+                cache_read: 1000,
+                ..empty_usage()
+            },
+            vec![],
+            source,
+        );
+        assert!(cost_for_turn(&payer, &pricing).is_some());
+        payer.fidelity = Some(Fidelity::new(
+            UsageGranularity::PerTurn,
+            Coverage {
+                has_input_tokens: true,
+                has_cache_read_tokens: true,
+                ..Coverage::default()
+            },
+        ));
+        assert!(cost_for_turn(&payer, &pricing).is_none());
+        let mut cached = payer.clone();
+        cached.message_id = "cached".into();
+        cached.turn_index = 2;
+        let content = HashMap::from([(
+            "s".into(),
+            vec![tool_result_content("s", "read", "some output", "")],
+        )]);
+        let result = attribute_hotspots(
+            &[emit, payer, cached],
+            &HotspotsOptions {
+                pricing: &pricing,
+                content_by_session: Some(&content),
+                user_turns_by_session: None,
+                tool_result_events_by_session: None,
+            },
+        );
+        let tool = &result.attributions[0];
+        assert!(tool.initial_tokens > 0.0 && tool.persistence_tokens > 0.0);
+        assert_eq!((tool.initial_cost, tool.persistence_cost), (0.0, 0.0));
+        assert_eq!((result.grand_total, result.unattributed_total), (0.0, 0.0));
+    }
+}
+
+#[test]
 fn uses_paying_turns_model_rate_not_emit_turns() {
     let pricing = load_builtin_pricing();
     let sonnet = pricing.get("claude-sonnet-4-6").unwrap().clone();
@@ -1625,4 +1690,65 @@ fn file_rollup_reads_every_harness_name_for_a_file_tool() {
         files,
         [("a.rs".into(), 2), ("b.rs".into(), 1), ("c.rs".into(), 2)]
     );
+}
+
+#[test]
+fn partial_result_sizes_leave_unexplained_input_with_the_payer() {
+    let pricing = load_builtin_pricing();
+    let session = "mixed";
+    let ts = "2026-04-20T00:00:00.000Z";
+    let model = "claude-sonnet-4-6";
+    let calls = ["known", "empty", "missing"]
+        .into_iter()
+        .map(|id| tc(id, "Read", None))
+        .collect();
+    let turns = [
+        turn(
+            session,
+            "emit",
+            0,
+            ts,
+            model,
+            empty_usage(),
+            calls,
+            SourceKind::ClaudeCode,
+        ),
+        turn(
+            session,
+            "pay",
+            1,
+            ts,
+            model,
+            Usage {
+                input: 1000,
+                ..empty_usage()
+            },
+            vec![],
+            SourceKind::ClaudeCode,
+        ),
+    ];
+    let blocks = vec![
+        tool_result_block("known", 400, 100),
+        tool_result_block("empty", 0, 0),
+    ];
+    let users = HashMap::from([(session.to_owned(), vec![user_turn(session, "u", blocks)])]);
+    let result = attribute_hotspots(
+        &turns,
+        &HotspotsOptions {
+            pricing: &pricing,
+            content_by_session: None,
+            user_turns_by_session: Some(&users),
+            tool_result_events_by_session: None,
+        },
+    );
+    let calls = &result.attributions;
+    assert_eq!(calls[0].initial_tokens, 100.0);
+    assert!(calls[1].result_bytes_estimated);
+    assert!(!calls[2].result_bytes_estimated);
+    assert_eq!((calls[1].total_cost, calls[2].total_cost), (0.0, 0.0));
+    // The other 900 tokens can include user input. A missing result alone
+    // is not evidence that those tokens were produced by a tool.
+    assert!(result.grand_total > 0.0);
+    assert!((result.attributed_total - result.grand_total * 0.1).abs() < 1e-9);
+    assert!((result.unattributed_total - result.grand_total * 0.9).abs() < 1e-9);
 }

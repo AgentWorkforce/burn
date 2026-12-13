@@ -28,7 +28,7 @@ export interface HotspotsDeps {
   hotspots?: (opts: HotspotsOptions) => Promise<HotspotsResult>;
 }
 
-const GROUP_BY = ['attribution', 'bash', 'bash-verb', 'file', 'subagent', 'findings'] as const;
+const GROUP_BY = ['attribution', 'bash', 'bash-verb', 'file', 'subagent', 'project', 'findings'] as const;
 const PROPERTIES = ['session', 'project', 'since', 'groupBy', 'patterns', 'workflow', 'provider'] as const;
 
 export function createHotspotsTool(deps: HotspotsDeps): ToolDefinition {

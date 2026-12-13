@@ -66,6 +66,8 @@ const BIGINT_FIELDS: &[&str] = &[
     "unknown",
     // measureSession + analyzeSession
     "turnCount",
+    "requests",
+    "turnRecords",
     "userTurnCount",
     "toolCallCount",
     "compactionCount",

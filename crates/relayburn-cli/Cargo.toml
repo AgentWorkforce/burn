@@ -76,9 +76,8 @@ uuid = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 
-# `sync` + `rt` drive the MCP server's current-thread runtime; `signal` is
-# the `burn ingest --watch` SIGINT/SIGTERM trap.
-tokio = { workspace = true, features = ["sync", "rt", "signal"] }
+# `burn ingest --watch` runs the SIGINT/SIGTERM trap on a Tokio runtime.
+tokio = { workspace = true, features = ["signal"] }
 
 # `IndexMap` preserves first-seen iteration order, which matters for the
 # Wave 2 read-path commands so their grouped output (`summary --by-model`,
@@ -116,9 +115,6 @@ predicates = "3"
 # touch the developer's real ledger when exercising `state` / `ingest`
 # verbs end-to-end.
 tempfile = "3"
-
-# `#[tokio::test]` for the MCP server tests.
-tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync"] }
 
 # Exact float parsing for tests that re-parse emitted JSON text and compare it
 # with the structured value (e.g. MCP tool results): the default parser can

@@ -9,6 +9,55 @@ use crate::analyze::tool_output_bloat::ToolOutputBloat;
 use crate::analyze::{cache_expiry_to_finding, detect_cache_expiry, turn_id, CacheExpiry};
 use crate::reader::{CompactionEvent, ContentRecord, ToolResultEventRecord};
 
+/// A session can cross project boundaries. Tool output belongs to the
+/// calling project, even when delivered beside a prompt for another one.
+pub(super) fn retain_project_records(
+    turns: &[TurnRecord],
+    users: &mut Vec<UserTurnRecord>,
+    events: &mut Vec<ToolResultEventRecord>,
+) {
+    use crate::reader::UserTurnBlockKind;
+
+    let mut messages = HashSet::new();
+    let mut calls = HashSet::new();
+    for turn in turns {
+        let session = (turn.source, turn.session_id.as_str());
+        messages.insert((session, turn.message_id.as_str()));
+        for call in &turn.tool_calls {
+            if !call.id.is_empty() {
+                calls.insert((session, call.id.as_str()));
+            }
+        }
+    }
+    events.retain(|event| {
+        let session = (event.source, event.session_id.as_str());
+        if event.tool_use_id.is_empty() {
+            event
+                .message_id
+                .as_deref()
+                .is_some_and(|id| messages.contains(&(session, id)))
+        } else {
+            calls.contains(&(session, event.tool_use_id.as_str()))
+        }
+    });
+    users.retain_mut(|user| {
+        let session = (user.source, user.session_id.as_str());
+        let prompted = user
+            .following_message_id
+            .as_deref()
+            .or(user.preceding_message_id.as_deref())
+            .is_some_and(|id| messages.contains(&(session, id)));
+        user.blocks.retain(|block| match block.kind {
+            UserTurnBlockKind::Text => prompted,
+            UserTurnBlockKind::ToolResult => block
+                .tool_use_id
+                .as_deref()
+                .is_some_and(|id| calls.contains(&(session, id))),
+        });
+        !user.blocks.is_empty()
+    });
+}
+
 /// The non-turn records hotspot analyzers read.
 pub(crate) struct HotspotSideRecords<'a> {
     pub user_turns: &'a [UserTurnRecord],
@@ -183,20 +232,58 @@ pub(crate) fn hotspots_attribution(
     pricing: &PricingTable,
     group_by: Option<HotspotsGroupBy>,
 ) -> HotspotsResult {
-    let mut eligible: Vec<TurnRecord> = Vec::new();
+    attribution_report(turns, group_by, || {
+        let eligible: Vec<_> = turns
+            .iter()
+            .filter(|t| turn_passes_hotspots_coverage(t))
+            .cloned()
+            .collect();
+        let session_ids: HashSet<String> = eligible.iter().map(|t| t.session_id.clone()).collect();
+        let user_turns_by_session =
+            group_by_session(side.user_turns, |u| &u.session_id, Some(&session_ids));
+        // Bytes plumbing (#436): per-session tool-result events stamp
+        // `output_bytes` / `output_truncated` onto each attribution row.
+        let tool_result_events_by_session = group_by_session(
+            side.tool_result_events,
+            |e| &e.session_id,
+            Some(&session_ids),
+        );
+        let content_by_session = side
+            .session_detail
+            .as_ref()
+            .map(|d| group_by_session(d.content, |c| &c.session_id, Some(&session_ids)));
+        attribute_hotspots(
+            &eligible,
+            &AnalyzeHotspotsOptions {
+                pricing,
+                content_by_session: content_by_session.as_ref(),
+                user_turns_by_session: Some(&user_turns_by_session),
+                tool_result_events_by_session: Some(&tool_result_events_by_session),
+            },
+        )
+    })
+}
+
+pub(super) fn attribution_report(
+    turns: &[TurnRecord],
+    group_by: Option<HotspotsGroupBy>,
+    compute: impl FnOnce() -> crate::analyze::hotspots::HotspotsResult,
+) -> HotspotsResult {
+    let mut analyzed = 0;
+    let mut excluded = 0;
     let mut excluded_by_source = HotspotsExcludedBreakdown::default();
     for t in turns {
         if turn_passes_hotspots_coverage(t) {
-            eligible.push(t.clone());
+            analyzed += 1;
         } else {
+            excluded += 1;
             record_excluded_source(&mut excluded_by_source, t);
         }
     }
-    let excluded = (turns.len() - eligible.len()) as u64;
     let summary_value = fidelity_summary_to_value(&summarize_fidelity(turns));
     let group = group_by.unwrap_or(HotspotsGroupBy::Attribution);
 
-    if !turns.is_empty() && eligible.is_empty() {
+    if !turns.is_empty() && analyzed == 0 {
         let refusal = format!(
             "{}/{} turns lack tool-call/tool-result coverage required for hotspots attribution",
             turns.len(),
@@ -205,30 +292,7 @@ pub(crate) fn hotspots_attribution(
         return refused_for_group(group, refusal, excluded, summary_value, excluded_by_source);
     }
 
-    let session_ids: HashSet<String> = eligible.iter().map(|t| t.session_id.clone()).collect();
-    let user_turns_by_session =
-        group_by_session(side.user_turns, |u| &u.session_id, Some(&session_ids));
-    // Bytes plumbing (#436): per-session tool-result events stamp
-    // `output_bytes` / `output_truncated` onto each attribution row.
-    let tool_result_events_by_session = group_by_session(
-        side.tool_result_events,
-        |e| &e.session_id,
-        Some(&session_ids),
-    );
-    let content_by_session = side
-        .session_detail
-        .as_ref()
-        .map(|d| group_by_session(d.content, |c| &c.session_id, Some(&session_ids)));
-    let result = attribute_hotspots(
-        &eligible,
-        &AnalyzeHotspotsOptions {
-            pricing,
-            content_by_session: content_by_session.as_ref(),
-            user_turns_by_session: Some(&user_turns_by_session),
-            tool_result_events_by_session: Some(&tool_result_events_by_session),
-        },
-    );
-
+    let result = compute();
     match group {
         HotspotsGroupBy::Bash => HotspotsResult::Bash {
             rows: aggregate_by_bash(&result.attributions),
@@ -250,17 +314,18 @@ pub(crate) fn hotspots_attribution(
             refused: None,
             refusal_reason: None,
         },
-        HotspotsGroupBy::Findings => unreachable!("findings is handled before attribution"),
-        HotspotsGroupBy::Attribution => HotspotsResult::Attribution(Box::new(attribution_result(
-            result,
-            HotspotsFidelityBlock {
-                analyzed: eligible.len() as u64,
-                excluded,
-                summary: summary_value,
-                refused: false,
-                excluded_by_source,
-            },
-        ))),
+        HotspotsGroupBy::Attribution | HotspotsGroupBy::Project | HotspotsGroupBy::Findings => {
+            HotspotsResult::Attribution(Box::new(attribution_result(
+                result,
+                HotspotsFidelityBlock {
+                    analyzed,
+                    excluded,
+                    summary: summary_value,
+                    refused: false,
+                    excluded_by_source,
+                },
+            )))
+        }
     }
 }
 

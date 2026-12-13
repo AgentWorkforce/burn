@@ -8,13 +8,59 @@ use napi_derive::napi;
 
 use crate::{invalid_arg, maybe_path, sdk, sdk_err, BigIntPromoting, BurnError, SDK_ERROR_CODE};
 
+/// Harness that will write a session after launch.
+#[derive(Debug)]
+#[napi(string_enum)]
+pub enum PendingStampHarness {
+    /// Claude Code.
+    #[napi(value = "claude")]
+    Claude,
+    /// Codex.
+    #[napi(value = "codex")]
+    Codex,
+    /// OpenCode.
+    #[napi(value = "opencode")]
+    Opencode,
+    /// Cursor agent.
+    #[napi(value = "cursor")]
+    Cursor,
+    /// Grok CLI.
+    #[napi(value = "grok")]
+    Grok,
+}
+
+impl From<PendingStampHarness> for sdk::PendingStampHarness {
+    fn from(h: PendingStampHarness) -> Self {
+        match h {
+            PendingStampHarness::Claude => sdk::PendingStampHarness::Claude,
+            PendingStampHarness::Codex => sdk::PendingStampHarness::Codex,
+            PendingStampHarness::Opencode => sdk::PendingStampHarness::Opencode,
+            PendingStampHarness::Cursor => sdk::PendingStampHarness::Cursor,
+            PendingStampHarness::Grok => sdk::PendingStampHarness::Grok,
+        }
+    }
+}
+
+pub(crate) fn harness_to_string(h: sdk::PendingStampHarness) -> String {
+    match h {
+        sdk::PendingStampHarness::Claude => "claude",
+        sdk::PendingStampHarness::Codex => "codex",
+        sdk::PendingStampHarness::Opencode => "opencode",
+        sdk::PendingStampHarness::Cursor => "cursor",
+        sdk::PendingStampHarness::Grok => "grok",
+    }
+    .to_string()
+}
+
 fn parse_harness(verb: &str, value: &str) -> Result<sdk::Harness, BurnError> {
     match value {
         "claude-code" | "claude" => Ok(sdk::Harness::ClaudeCode),
         "codex" => Ok(sdk::Harness::Codex),
         "opencode" => Ok(sdk::Harness::Opencode),
+        "cursor" => Ok(sdk::Harness::Cursor),
+        "grok" => Ok(sdk::Harness::Grok),
         other => Err(invalid_arg(format!(
-            "{verb}: invalid harness {other:?} (expected claude-code, codex, or opencode)"
+            "{verb}: invalid harness {other:?} (expected claude-code, codex, opencode, cursor, or grok)"
         ))),
     }
 }

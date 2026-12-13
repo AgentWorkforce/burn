@@ -98,6 +98,7 @@ struct Accum {
     edit_turns: u64,
     one_shot_turns: u64,
     priced_turns: u64,
+    missing_price: bool,
     total_cost: f64,
     retries_samples: Vec<u64>,
     cache_read: u64,
@@ -132,10 +133,11 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
         } else {
             t.model.as_str()
         };
-        if let Some(ref filter) = model_filter {
-            if !filter.iter().any(|m| m == model) {
-                continue;
-            }
+        if model_filter
+            .as_ref()
+            .is_some_and(|filter| !filter.iter().any(|m| m == model))
+        {
+            continue;
         }
         let cat = activity_label(t.activity);
         // One clone per *new* model — `by_model_category` is the canonical
@@ -166,6 +168,10 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
             acc.priced_turns += requests;
             acc.total_cost += c.total;
             mt.total_cost += c.total;
+        } else {
+            // A resumed segment can add spend without adding a second
+            // task. A missing price still invalidates the cell average.
+            acc.missing_price = true;
         }
         if t.has_edits.unwrap_or(false) {
             acc.edit_turns += 1;
@@ -243,6 +249,12 @@ pub fn build_compare_table(turns: &[EnrichedTurn], opts: &CompareOptions<'_>) ->
     }
 }
 
+/// A partial average would misrepresent the cost of unpriced requests.
+pub(crate) fn cost_per_request(cost: Option<f64>, requests: u64) -> Option<f64> {
+    cost.filter(|_| requests > 0)
+        .map(|total| total / requests as f64)
+}
+
 fn to_cell(acc: Option<&Accum>, min_sample: u64) -> CompareCell {
     let Some(acc) = acc else {
         return empty_cell();
@@ -256,11 +268,7 @@ fn to_cell(acc: Option<&Accum>, min_sample: u64) -> CompareCell {
         one_shot_turns: acc.one_shot_turns,
         priced_turns: acc.priced_turns,
         total_cost: acc.total_cost,
-        // `cost_per_turn` is `None` unless every request in this cell is
-        // priced — a partial average would misrepresent unknown cost — and
-        // there is at least one request to average over.
-        cost_per_turn: (acc.turns > 0 && acc.priced_turns == acc.turns)
-            .then(|| acc.total_cost / acc.turns as f64),
+        cost_per_turn: cost_per_request((!acc.missing_price).then_some(acc.total_cost), acc.turns),
         one_shot_rate: if acc.edit_turns > 0 {
             Some(acc.one_shot_turns as f64 / acc.edit_turns as f64)
         } else {

@@ -17,7 +17,7 @@ use indexmap::IndexMap;
 use phf::phf_set;
 use serde::{Deserialize, Serialize};
 
-use crate::analyze::cost::{cost_for_turn, effective_model_rate, lookup_model_rate};
+use crate::analyze::cost::cost_for_turn;
 
 mod charge;
 use crate::analyze::pricing::PricingTable;
@@ -28,16 +28,15 @@ use charge::{pay_initial, pay_persistence};
 
 /// How a session's attribution loop allocated cost across tool calls.
 ///
-/// `Sized` runs when at least one tool result has a known token size (from
-/// user-turn `tool_result` blocks or content-sidecar estimation), so initial
-/// and persistence costs flow proportionally by result size. `EvenSplit` is
-/// the fallback when no per-result sizes are available — the next turn's
-/// new-content cost is divided evenly across the prior emit's tool calls.
+/// Each calling project within a session uses its own result-size evidence,
+/// even when the next turn pays from another project. A session spanning
+/// multiple projects reports `Sized` if any project had size evidence.
+/// Projects without it still use `EvenSplit`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AttributionMethod {
-    /// At least one tool result had a known token size; cost was allocated
-    /// proportionally by per-result token count.
+    /// At least one result had a known token count, including a measured
+    /// zero. Charges in that project are proportional to result size.
     Sized,
     /// No per-result sizes were available; the paying turn's new-content cost
     /// was split evenly across the prior emit's tool calls.
@@ -263,9 +262,8 @@ static FILE_TOOLS: phf::Set<&'static str> = phf_set! {
 /// list and per-session totals.
 ///
 /// Sessions are processed in first-seen order; turns within each session are
-/// stable-sorted by `turn_index`. The session's attribution method (`Sized`
-/// vs `EvenSplit`) is selected by whether any tool result has a known token
-/// size — see [`AttributionMethod`]. Initial cost is charged at the *paying*
+/// stable-sorted by `turn_index`. The calling project's result sizes select
+/// its [`AttributionMethod`]. Initial cost is charged at the *paying*
 /// turn's model rate using its `(input + cacheCreate)` mix; persistence cost
 /// is allocated proportionally by result size against subsequent turns'
 /// `cacheRead`, with a single result's size acting as the eviction threshold.
@@ -276,6 +274,15 @@ static FILE_TOOLS: phf::Set<&'static str> = phf_set! {
 pub(crate) fn attribute_hotspots(
     turns: &[TurnRecord],
     opts: &HotspotsOptions<'_>,
+) -> HotspotsResult {
+    attribute_with_remainders(turns, opts, |_, _| {})
+}
+
+/// Keep the portion of each bill not allocated to tool calls with its payer.
+pub(crate) fn attribute_with_remainders(
+    turns: &[TurnRecord],
+    opts: &HotspotsOptions<'_>,
+    mut remainder: impl FnMut(&TurnRecord, f64),
 ) -> HotspotsResult {
     // First-seen session ordering matches the TS `Map` iteration semantics.
     // Borrow turns rather than cloning — nothing below mutates them and the
@@ -311,6 +318,7 @@ pub(crate) fn attribute_hotspots(
             tool_results_by_turn.as_ref(),
             user_turns,
             &bytes_index,
+            &mut remainder,
         );
 
         let session_grand = session_result.grand_total;
@@ -402,15 +410,8 @@ fn attribute_session(
     tool_results_by_turn: Option<&HashMap<u64, PerTurnContent>>,
     user_turns: &[UserTurnRecord],
     bytes_by_tool_use_id: &ToolBytesIndex,
+    remainder: &mut impl FnMut(&TurnRecord, f64),
 ) -> SessionAttribution {
-    if turns.is_empty() {
-        return SessionAttribution {
-            attributions: Vec::new(),
-            method: AttributionMethod::EvenSplit,
-            grand_total: 0.0,
-        };
-    }
-
     // Build the size index. User-turn blocks win over content-sidecar
     // estimates when both are available (see `prefers user-turn block sizes`).
     let mut size_by_tool_use_id: HashMap<String, u64> = HashMap::new();
@@ -436,11 +437,11 @@ fn attribute_session(
         }
     }
 
-    let have_any_sizes = !size_by_tool_use_id.is_empty();
-    let method = if have_any_sizes {
-        AttributionMethod::Sized
-    } else {
+    let sized_projects = charge::sized_projects(turns, &size_by_tool_use_id);
+    let method = if sized_projects.is_empty() {
         AttributionMethod::EvenSplit
+    } else {
+        AttributionMethod::Sized
     };
 
     let mut attributions: Vec<ToolAttribution> = Vec::new();
@@ -449,6 +450,7 @@ fn attribute_session(
     // iteration using the *paying* turn's model rate and (input + cacheCreate)
     // mix.
     let mut pending_initial: Vec<usize> = Vec::new();
+    let mut pending_sized = false;
     // Indices for results whose initial cost has already been paid; eligible
     // to ride along (persistence) on subsequent turns until the cacheRead
     // eviction signal drops them.
@@ -456,44 +458,36 @@ fn attribute_session(
     let mut grand_total = 0.0_f64;
 
     for &turn in turns {
-        let turn_rate = lookup_model_rate(&turn.model, Some(turn.source), pricing)
-            .map(|rate| effective_model_rate(&turn.usage, rate));
-
-        // Accumulate the per-turn grand total in this same pass. Routes
-        // through the canonical `cost_for_turn` so hotspots stays in
-        // lock-step with `cost.rs` for source-specific reasoning billing
-        // (Codex `included_in_output`, models with a separate reasoning
-        // tariff, etc.).
-        if let Some(b) = cost_for_turn(turn, pricing) {
-            grand_total += b.total;
-        }
+        // A known model can still have unpriced usage. Both the session
+        // total and the tool charges must use the same canonical bill.
+        let bill = cost_for_turn(turn, pricing);
+        let total = bill.as_ref().map_or(0.0, |cost| cost.total);
+        grand_total += total;
 
         // 1) Initial cost: this turn pays for tool_results emitted on the
         //    previous turn. Use THIS turn's rate and (input/cacheCreate) mix
         //    — not the emit turn's.
-        if !pending_initial.is_empty() {
-            pay_initial(
-                &mut attributions,
-                &pending_initial,
-                turn,
-                turn_rate.as_ref(),
-                have_any_sizes,
-            );
-        }
+        let initial = pay_initial(
+            &mut attributions,
+            &pending_initial,
+            turn,
+            bill.as_ref(),
+            pending_sized,
+        );
 
         // 2) Persistence cost: each still-cached prior tool_result rides
         //    along in this turn's cacheRead. A result of unknown size (no
         //    sizes at all) or one the cacheRead no longer covers pays none.
-        pay_persistence(&mut attributions, &riding_active, turn, turn_rate.as_ref());
+        let cached = pay_persistence(&mut attributions, &riding_active, turn, bill.as_ref());
+        remainder(turn, (total - initial - cached).max(0.0));
 
         // 3) Promote yesterday's pendingInitial into the riding-active set,
         //    then emit attributions for this turn's own tool_uses (they'll
         //    pay initial next iteration).
-        if !pending_initial.is_empty() {
-            riding_active.append(&mut pending_initial);
-        }
+        riding_active.append(&mut pending_initial);
+        pending_sized = sized_projects.contains(charge::project(turn));
         for tc in &turn.tool_calls {
-            let size_tokens = size_by_tool_use_id.get(&tc.id).copied().unwrap_or(0);
+            let size_tokens = size_by_tool_use_id.get(&tc.id).copied();
             // For Agent / Task spawns, identify the *spawned* subagent. The
             // spawning tool call's own input carries `subagent_type`, which
             // the reader's `pickTarget` resolves into `tc.target`.
@@ -518,8 +512,8 @@ fn attribute_session(
                 project: turn.project.clone(),
                 project_key: turn.project_key.clone(),
                 subagent_type,
-                result_tokens: size_tokens,
-                result_bytes_estimated: have_any_sizes,
+                result_tokens: size_tokens.unwrap_or_default(),
+                result_bytes_estimated: size_tokens.is_some(),
                 output_bytes: bytes_entry.output_bytes,
                 output_truncated: bytes_entry.output_truncated,
                 initial_cost: 0.0,

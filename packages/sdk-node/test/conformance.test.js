@@ -495,6 +495,23 @@ test('2.x extension verbs return stable shapes against the fixture ledger', asyn
     assert.equal(summaryReport.window.until, '2026-04-24T00:00:00.999Z');
     assert.ok(summaryReport.report.grouped);
 
+    const providers = await sdk.summaryReport({ ledgerHome, mode: { kind: 'grouped', byProvider: true } });
+    assert.equal(providers.report.grouped.groupBy, 'provider');
+    const tree = await sdk.summaryReport({ ledgerHome, mode: { kind: 'subagentTree', sessionId: 'missing-id' } });
+    assert.equal(tree.report.subagentTree.sessionId, 'missing-id');
+    const projects = await sdk.summaryReport({ ledgerHome, mode: { kind: 'byProject' }, per: 'turn' });
+    const grouped = projects.report.grouped;
+    assert.equal(grouped.groupBy, 'project');
+    assert.equal(grouped.requests, 7);
+    assert.equal(grouped.turnRecords, 7);
+    assert.equal(grouped.costPerRequest, null);
+    assert.equal(grouped.rows[0].label, 'golden-project');
+    assert.equal(grouped.rows[0].totalTokens, 34_450);
+    assert.equal(sdk.HotspotsGroupBy.Project, 'project');
+    const reports = await sdk.hotspots({ ledgerHome, groupBy: 'project', patterns: ['retry-loop'] });
+    assert.equal(reports.kind, 'project');
+    assert.equal(reports.rows[0].report.kind, 'findings');
+
     // The raw binding promotes every u64 counter under `fidelity`, including
     // the data-keyed `byClass` map, before the facade downcasts safe values.
     const rawReport = require(join(REPO_ROOT, 'packages', 'sdk-node', 'src', 'binding.cjs'))

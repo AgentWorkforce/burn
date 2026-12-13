@@ -219,3 +219,144 @@ fn ingest_without_explicit_homes_fails_at_the_tripwire() {
         "{stderr}"
     );
 }
+
+#[test]
+fn codex_task_counts_survive_the_cli_and_sessions_use_ledger_tokens() {
+    let sandbox = Sandbox::new();
+    let day = sandbox.dir.path().join("home/.codex/sessions/2026/07/29");
+    std::fs::create_dir_all(&day).unwrap();
+    std::fs::copy(
+        fixture("tests/fixtures/codex/many-requests-one-turn.jsonl"),
+        day.join("rollout-2026-07-29T15-28-59-sess_many_requests.jsonl"),
+    )
+    .unwrap();
+    let run = |args: &[&str]| -> Value {
+        let output = sandbox.burn(args).arg("--json").output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice(&output.stdout).unwrap()
+    };
+    let ingest = sandbox.burn(&["ingest"]).output().unwrap();
+    assert!(ingest.status.success(), "{ingest:?}");
+    let report = run(&[
+        "summary",
+        "--session",
+        "sess_many_requests",
+        "--group-by",
+        "project",
+        "--per",
+        "turn",
+    ]);
+    assert_eq!(report["turns"], 1);
+    assert_eq!(report["requests"], 4);
+    assert_eq!(report["turnRecords"], 1);
+    assert!(report["costPerRequest"].as_f64().unwrap() > 0.0);
+    assert_eq!(report["byProject"][0]["totalTokens"], 1980);
+    let sessions = run(&[
+        "sessions",
+        "list",
+        "--since",
+        "2026-07-01",
+        "--grep",
+        "sess_many_requests",
+    ]);
+    assert_eq!(sessions["sessions"][0]["totalTokens"], 1980);
+    assert_eq!(sessions["sessions"][0]["turnCount"], 4);
+    let hotspots = run(&[
+        "hotspots",
+        "--group-by",
+        "project",
+        "--findings",
+        "--session",
+        "sess_many_requests",
+    ]);
+    assert_eq!(hotspots["byProject"][0]["totalTokens"], 1980);
+    assert_eq!(hotspots["byProject"][0]["report"]["kind"], "findings");
+}
+
+#[test]
+fn openrouter_turn_is_priced_and_grouped_under_the_router() {
+    let sandbox = Sandbox::new();
+    let transcript = sandbox
+        .dir
+        .path()
+        .join("home/.claude/projects/-tmp-project/11111111-1111-1111-1111-111111111111.jsonl");
+    let routed = std::fs::read_to_string(&transcript).unwrap().replace(
+        "claude-sonnet-4-6",
+        "openrouter/anthropic/claude-sonnet-4-6",
+    );
+    std::fs::write(transcript, routed).unwrap();
+    let output = sandbox
+        .burn(&["--json", "summary", "--ingest", "--by-provider"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let row = &report["byProvider"][0];
+    assert_eq!(row["provider"], "openrouter");
+    assert_eq!(row["totalTokens"], 615);
+    assert_eq!(report["unpricedTurns"], 0);
+    assert!(report["costPerRequest"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn human_project_and_harness_rows_retain_each_buckets_token_total() {
+    let sandbox = Sandbox::new();
+    let run = |args: &[&str]| {
+        let output = sandbox.burn(args).output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    run(&["ingest"]);
+    let series = run(&[
+        "summary",
+        "--group-by",
+        "harness",
+        "--since",
+        "2026-04-20",
+        "--bucket",
+        "4w",
+    ]);
+    assert!(
+        series
+            .lines()
+            .any(|line| line.contains("claude-code") && line.contains("615 tok")),
+        "{series}"
+    );
+    for args in [
+        &["hotspots", "--group-by", "project"][..],
+        &["hotspots", "--group-by", "project", "--findings"][..],
+    ] {
+        let report = run(args);
+        assert!(
+            report
+                .lines()
+                .any(|line| line.contains("project") && line.contains("615 tokens")),
+            "{report}"
+        );
+    }
+    let empty = run(&["hotspots", "--group-by", "project", "--session", "unknown"]);
+    assert!(empty.contains("no matching projects"), "{empty}");
+}
+
+#[test]
+fn human_hotspot_filters_distinguish_empty_tools_from_an_empty_project() {
+    let sandbox = Sandbox::new();
+    assert!(sandbox.burn(&["ingest"]).output().unwrap().status.success());
+    for (group, description) in [
+        ("bash", "Bash"),
+        ("bash-verb", "Bash"),
+        ("file", "Read/Edit/Write"),
+        ("subagent", "Agent/Task"),
+    ] {
+        let out = sandbox
+            .burn(&["hotspots", "--group-by", group])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(
+            text.contains(&format!("(no {description} tool calls)")),
+            "{text}"
+        );
+    }
+}

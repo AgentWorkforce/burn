@@ -1,8 +1,8 @@
 //! Map relayhistory [`SessionEvidence`] onto burn's [`SessionRecords`].
 //!
 //! relayhistory captures what the harness wrote; burn decides what it
-//! means. Usage comes from each message's raw provider counters (see
-//! [`super::usage`]), never from relayhistory's normalized view.
+//! means. Most counters come from raw usage. Grok's normalized requests
+//! already account for overlap between its turn and inference streams.
 
 use std::collections::{HashMap, HashSet};
 
@@ -26,6 +26,7 @@ mod claude;
 mod codex;
 mod content;
 mod copilot;
+mod grok;
 mod opencode;
 mod tools;
 
@@ -35,6 +36,8 @@ pub(crate) fn source_kind(source: Source) -> Option<SourceKind> {
         Source::Codex => Some(SourceKind::Codex),
         Source::OpenCode => Some(SourceKind::Opencode),
         Source::Copilot => Some(SourceKind::CopilotCli),
+        Source::Cursor => Some(SourceKind::Cursor),
+        Source::Grok => Some(SourceKind::Grok),
         _ => None,
     }
 }
@@ -42,6 +45,36 @@ pub(crate) fn source_kind(source: Source) -> Option<SourceKind> {
 /// Burn's record set for one session, read against `billing`. Sources burn
 /// does not account for yield empty records.
 pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> SessionRecords {
+    let mut records = records_for_source(ev, billing);
+    if let Some(key) = canonical_project(&ev.session) {
+        let inherited = ev.session.project_key_method.as_deref() == Some("inherited");
+        // Some catalogs leave cwd on individual messages only.
+        let start = ev
+            .session
+            .cwd
+            .clone()
+            .or_else(|| records.turns.iter().find_map(|t| t.project.clone()));
+        for turn in &mut records.turns {
+            let switched = match (&start, &turn.project) {
+                (Some(a), Some(b)) => !crate::reader::git::same_checkout(a, b),
+                _ => false,
+            };
+            if inherited || !switched {
+                turn.project_key = Some(key.to_owned());
+            }
+        }
+    }
+    records
+}
+
+pub(crate) fn canonical_project(session: &ai_hist::CatalogSession) -> Option<&str> {
+    match session.project_key_method.as_deref() {
+        Some("inherited" | "remote") => session.project_key.as_deref(),
+        _ => None,
+    }
+}
+
+fn records_for_source(ev: &SessionEvidence, billing: &Billing) -> SessionRecords {
     let Some(source) = source_kind(ev.session.source) else {
         return SessionRecords::default();
     };
@@ -79,6 +112,11 @@ pub(crate) fn records_from_evidence(ev: &SessionEvidence, billing: &Billing) -> 
     match source {
         SourceKind::Opencode => opencode::refine(&ctx, &mut records),
         SourceKind::CopilotCli => copilot::refine(&ctx, &mut records),
+        SourceKind::Grok => {
+            records.relationships.extend(grok_relationships(ev));
+            grok::reconcile(&ctx, &mut records, billing);
+        }
+        SourceKind::Cursor => {}
         _ => claude::refine(&ctx, &mut records),
     }
     records
@@ -88,8 +126,37 @@ fn relationship_source(source: SourceKind) -> RelationshipSourceKind {
     match source {
         SourceKind::Opencode => RelationshipSourceKind::Opencode,
         SourceKind::CopilotCli => RelationshipSourceKind::CopilotCli,
+        SourceKind::Cursor => RelationshipSourceKind::Cursor,
+        SourceKind::Grok => RelationshipSourceKind::Grok,
         _ => RelationshipSourceKind::ClaudeCode,
     }
+}
+
+/// Only a resolved delegation identifies another session. An unlinked
+/// Task remains a tool call, never a synthetic child.
+fn grok_relationships(
+    ev: &SessionEvidence,
+) -> impl Iterator<Item = SessionRelationshipRecord> + '_ {
+    ev.relationships.iter().filter_map(|edge| {
+        let child = edge.child_session_id.as_ref()?;
+        if edge.relationship != "delegated" || edge.parent_session_id == *child {
+            return None;
+        }
+        Some(SessionRelationshipRecord {
+            v: 1,
+            source: RelationshipSourceKind::NativeGrok,
+            session_id: child.clone(),
+            related_session_id: Some(edge.parent_session_id.clone()),
+            relationship_type: RelationshipType::Subagent,
+            ts: edge.spawned_at_ms.map(format_iso_ms),
+            source_session_id: None,
+            source_version: None,
+            parent_tool_use_id: None,
+            agent_id: None,
+            subagent_type: edge.child_agent_type.clone(),
+            description: edge.child_agent_name.clone(),
+        })
+    })
 }
 
 /// Indexes over one session's evidence.
@@ -150,7 +217,10 @@ impl<'a> Context<'a> {
                 continue;
             };
             let raw = messages.iter().rev().find_map(|m| m.raw_usage());
-            let (usage, coverage) = usage_from_raw(self.source, raw);
+            let (usage, coverage) = match self.source {
+                SourceKind::Grok => super::usage::grok_request(unit.request.usage.as_ref()),
+                _ => usage_from_raw(self.source, raw),
+            };
             let tool_calls = self.tool_calls(message_ids);
             let files_touched = extract_files_touched(&tool_calls);
             let mut turn = TurnRecord {
@@ -184,13 +254,7 @@ impl<'a> Context<'a> {
                 has_edits: None,
                 fidelity: Some(Fidelity::new(
                     UsageGranularity::PerTurn,
-                    Coverage {
-                        has_tool_calls: true,
-                        has_tool_result_events: true,
-                        has_session_relationships: true,
-                        has_raw_content: true,
-                        ..coverage
-                    },
+                    self.coverage(coverage),
                 )),
                 reasoning: None,
             };
@@ -203,6 +267,31 @@ impl<'a> Context<'a> {
             turns.push(turn);
         }
         turns
+    }
+
+    fn coverage(&self, counters: Coverage) -> Coverage {
+        if matches!(self.source, SourceKind::Grok | SourceKind::Cursor) {
+            return Coverage {
+                has_tool_calls: self.ev.loaded.contains(&ai_hist::EvidenceKind::ToolCall),
+                has_tool_result_events: self
+                    .ev
+                    .loaded
+                    .contains(&ai_hist::EvidenceKind::SessionEvent),
+                has_session_relationships: self
+                    .ev
+                    .loaded
+                    .contains(&ai_hist::EvidenceKind::Relationship),
+                has_raw_content: self.ev.include_text,
+                ..counters
+            };
+        }
+        Coverage {
+            has_tool_calls: true,
+            has_tool_result_events: true,
+            has_session_relationships: true,
+            has_raw_content: true,
+            ..counters
+        }
     }
 
     fn tool_calls(&self, message_ids: &[String]) -> Vec<ToolCall> {
@@ -220,10 +309,16 @@ impl<'a> Context<'a> {
                 .args
                 .clone()
                 .unwrap_or(Value::Object(Default::default()));
+            let (name, target) = match self.source {
+                SourceKind::Cursor | SourceKind::Grok => {
+                    tools::canonical_target(&call.name, &input)
+                }
+                _ => (call.name.clone(), pick_target(&call.name, &input)),
+            };
             let mut tool_call = ToolCall {
                 id: call.tool_use_id.clone(),
-                name: call.name.clone(),
-                target: pick_target(&call.name, &input),
+                name,
+                target,
                 args_hash: args_hash(&input),
                 is_error: self
                     .errored

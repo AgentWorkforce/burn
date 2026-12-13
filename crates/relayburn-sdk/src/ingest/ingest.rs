@@ -144,6 +144,8 @@ pub(super) fn pull(
     opts.progress("reading changed sessions");
     let from = super::watermark::stored(ledger);
     let (mut changed, head) = super::watermark::changed_since(store, from)?;
+    let backfilled = from.is_some()
+        && super::watermark::backfill_sources_and_projects(ledger, store, &mut changed)?;
     let waiting = super::watermark::pending(ledger);
     changed.extend(waiting.iter().cloned());
     changed.extend(awaiting_request_accounting(ledger)?);
@@ -161,7 +163,7 @@ pub(super) fn pull(
         .chain(imported.pending)
         .filter(|session| !imported.settled.contains(session))
         .collect();
-    if imported.complete && from != Some(head) {
+    if imported.complete && (backfilled || from != Some(head)) {
         super::watermark::store(ledger, head, store.db_path(), &pending)?;
     } else {
         super::watermark::remember(ledger, store.db_path(), &pending)?;

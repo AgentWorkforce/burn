@@ -73,6 +73,14 @@ pub struct SummaryArgs {
     #[arg(long, value_name = "SESSION_ID")]
     pub session: Option<String>,
 
+    /// Group by canonical project (falling back to the path) or by harness.
+    #[arg(long, value_parser = ["project", "harness"], conflicts_with_all = ["by_provider", "by_tool", "by_subagent_type", "by_relationship", "subagent_tree", "group_by_tag"])]
+    pub group_by: Option<String>,
+
+    /// Count Codex requests (default) or task turns in grouped reports.
+    #[arg(long, default_value = "request", value_name = "request|turn", conflicts_with_all = ["by_tool", "by_subagent_type", "by_relationship", "subagent_tree"])]
+    pub per: relayburn_sdk::CountUnit,
+
     /// Group by effective provider instead of model.
     #[arg(long = "by-provider")]
     pub by_provider: bool,
@@ -141,9 +149,34 @@ pub struct SummaryArgs {
     /// Emit a time-series instead of a single total: bucket the `--since`
     /// window into fixed-width windows and report per-bucket cost/usage.
     /// Duration grammar: `30s`, `5m` (minutes), `1h`, `12h`, `1d`, `7d`.
-    /// Only valid for the default grouped (`byModel`/`--by-provider`) summary.
+    /// Supports the default, --by-provider and --group-by summaries.
     #[arg(long, value_name = "DURATION")]
     pub bucket: Option<String>,
+}
+
+fn summary_mode(
+    args: &SummaryArgs,
+    subagent_tree_session_id: Option<Option<String>>,
+) -> SummaryReportMode {
+    if let Some(session_id) = subagent_tree_session_id {
+        SummaryReportMode::SubagentTree { session_id }
+    } else if args.by_tool {
+        SummaryReportMode::ByTool
+    } else if args.by_subagent_type {
+        SummaryReportMode::BySubagentType
+    } else if let Some(rel_flag) = args.by_relationship.as_deref() {
+        SummaryReportMode::ByRelationship {
+            subagent: rel_flag == "subagent",
+        }
+    } else {
+        match args.group_by.as_deref() {
+            Some("project") => SummaryReportMode::ByProject,
+            Some("harness") => SummaryReportMode::ByHarness,
+            _ => SummaryReportMode::Grouped {
+                by_provider: args.by_provider,
+            },
+        }
+    }
 }
 
 pub fn run(globals: &GlobalArgs, args: SummaryArgs) -> i32 {
@@ -224,7 +257,7 @@ fn run_inner(globals: &GlobalArgs, args: SummaryArgs) -> anyhow::Result<i32> {
             || args.group_by_tag.is_some()
         {
             eprintln!(
-                "burn: --bucket is only supported with the default grouped summary or --by-provider"
+                "burn: --bucket is only supported when grouping by model, provider, project, or harness"
             );
             return Ok(2);
         }
@@ -297,22 +330,7 @@ fn run_inner(globals: &GlobalArgs, args: SummaryArgs) -> anyhow::Result<i32> {
         relayburn_sdk::IngestReport::empty()
     };
 
-    let mode = if let Some(session_id) = subagent_tree_session_id {
-        SummaryReportMode::SubagentTree { session_id }
-    } else if args.by_tool {
-        SummaryReportMode::ByTool
-    } else if args.by_subagent_type {
-        SummaryReportMode::BySubagentType
-    } else if let Some(rel_flag) = args.by_relationship.as_deref() {
-        SummaryReportMode::ByRelationship {
-            subagent: rel_flag == "subagent",
-        }
-    } else {
-        SummaryReportMode::Grouped {
-            by_provider: args.by_provider,
-        }
-    };
-
+    let mode = summary_mode(&args, subagent_tree_session_id);
     let opts = SummaryReportOptions {
         session: args.session,
         project: args.project,
@@ -328,6 +346,7 @@ fn run_inner(globals: &GlobalArgs, args: SummaryArgs) -> anyhow::Result<i32> {
         agent: args.agent,
         providers: provider_filter.map(|providers| providers.into_iter().collect()),
         mode,
+        per: args.per,
         include_quality: args.quality,
         ledger_home: None,
     };
@@ -491,6 +510,9 @@ mod tests {
             tag_key: None,
             tag_values: Vec::new(),
             turn_count: 0,
+            turn_records: 0,
+            requests: 0,
+            cost_per_request: None,
             context_efficiency: relayburn_sdk::ContextEfficiencySummary::default(),
             rows: Vec::new(),
             total_cost: CostBreakdown {
@@ -592,6 +614,12 @@ mod tests {
     fn bucket_cost_marks_unpriced_turns() {
         assert_eq!(format_bucket_cost(&sample_bucket(4, 0, 1.25)), "$1.25");
         assert_eq!(format_bucket_cost(&sample_bucket(3, 3, 0.0)), "unpriced");
+        assert_eq!(format_bucket_cost(&sample_bucket(0, 1, 0.0)), "unpriced");
+        assert_eq!(
+            format_bucket_cost(&sample_bucket(1, 1, 1.25)),
+            "$1.25 (1 unpriced)"
+        );
+        assert_eq!(format_bucket_cost(&sample_bucket(0, 0, 0.0)), "$0.00");
         assert_eq!(
             format_bucket_cost(&sample_bucket(5, 2, 1.25)),
             "$1.25 (2 unpriced)"
@@ -667,6 +695,7 @@ mod tests {
             UsageCostAggregateRow {
                 label: label.to_string(),
                 turns: 0,
+                total_tokens: 0,
                 usage: relayburn_sdk::Usage::default(),
                 cost: CostBreakdown {
                     model: String::new().into(),

@@ -157,13 +157,19 @@ fn hit_table_rows(hits: &[SearchHit]) -> Vec<Vec<String>> {
 }
 
 fn render_snippet(snippet: &str, color: bool) -> String {
-    if color {
-        snippet
-            .replace("<b>", "\u{1b}[1m")
-            .replace("</b>", "\u{1b}[0m")
+    // Render FTS markers before restoring literal tags. Decode '&' last
+    // so a source entity such as "&lt;" survives exactly one decode.
+    let (start, end) = if color {
+        ("\u{1b}[1m", "\u{1b}[0m")
     } else {
-        snippet.replace("<b>", "").replace("</b>", "")
-    }
+        ("", "")
+    };
+    snippet
+        .replace("<b>", start)
+        .replace("</b>", end)
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
 }
 
 #[cfg(test)]
@@ -183,6 +189,19 @@ mod tests {
         assert_eq!(
             render_snippet("<b>needle</b>", true),
             "\u{1b}[1mneedle\u{1b}[0m"
+        );
+    }
+
+    #[test]
+    fn only_matches_get_bold_and_literal_entities_survive() {
+        let snippet = "&lt;b&gt;already tagged&lt;/b&gt; &amp;lt;b&amp;gt; <b>needle</b>";
+        assert_eq!(
+            render_snippet(snippet, false),
+            "<b>already tagged</b> &lt;b&gt; needle"
+        );
+        assert_eq!(
+            render_snippet(snippet, true),
+            "<b>already tagged</b> &lt;b&gt; \u{1b}[1mneedle\u{1b}[0m"
         );
     }
 

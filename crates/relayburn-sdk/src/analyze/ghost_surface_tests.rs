@@ -562,19 +562,18 @@ fn orchestrator_treats_observed_case_insensitively() {
 }
 
 #[test]
-fn orchestrator_includes_ghost_when_session_count_zero() {
+fn orchestrator_skips_harnesses_without_sessions() {
     let mut inputs = make_inputs();
-    inputs.observed_names_by_source = observed(SourceKind::ClaudeCode, &[]);
-    let ghosts = detect_ghost_surface(&inputs);
-    let claude_ghosts: Vec<&GhostSurfaceFinding> = ghosts
-        .iter()
-        .filter(|g| g.source == SourceKind::ClaudeCode)
-        .collect();
-    assert!(!claude_ghosts.is_empty());
-    for g in &claude_ghosts {
-        assert_eq!(g.cost, 0.0);
-        assert_eq!(g.session_count, 0);
-    }
+    assert!(detect_ghost_surface(&inputs).is_empty());
+    inputs.session_count_by_source =
+        count_map(&[(SourceKind::Cursor, 1), (SourceKind::ClaudeCode, 0)]);
+    assert!(detect_ghost_surface(&inputs).is_empty());
+    inputs
+        .session_count_by_source
+        .insert(SourceKind::ClaudeCode, 1);
+    let findings = detect_ghost_surface(&inputs);
+    assert!(!findings.is_empty());
+    assert!(findings.iter().all(|g| g.source == SourceKind::ClaudeCode));
 }
 
 // ---- ghostSurfaceToFinding ---------------------------------------------

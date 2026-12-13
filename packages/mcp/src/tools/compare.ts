@@ -13,6 +13,7 @@ import {
 } from './input.js';
 
 export interface CompareInput {
+  per?: 'request' | 'turn';
   models: string[];
   session?: string;
   project?: string;
@@ -32,7 +33,7 @@ export interface CompareDeps {
 }
 
 const FIDELITY = ['full', 'usage-only', 'aggregate-only', 'cost-only', 'partial'] as const;
-const PROPERTIES = ['models', 'session', 'project', 'since', 'workflow', 'agent', 'provider', 'minSample', 'minFidelity'] as const;
+const PROPERTIES = ['models', 'session', 'project', 'since', 'workflow', 'agent', 'provider', 'per', 'minSample', 'minFidelity'] as const;
 
 export function createCompareTool(deps: CompareDeps = {}): ToolDefinition {
   const callCompare = deps.compare ?? sdkCompare;
@@ -50,6 +51,7 @@ export function createCompareTool(deps: CompareDeps = {}): ToolDefinition {
         workflow: { type: 'string', description: 'Restrict to a folded workflowId enrichment stamp.' },
         agent: { type: 'string', description: 'Restrict to a folded agentId enrichment stamp.' },
         provider: { type: 'array', items: { type: 'string' }, description: 'Case-insensitive provider allow-list.' },
+        per: { type: 'string', enum: ['request', 'turn'], description: 'Count Codex requests or task turns.' },
         minSample: {
           type: 'integer',
           minimum: 0,
@@ -70,6 +72,7 @@ export function createCompareTool(deps: CompareDeps = {}): ToolDefinition {
       const workflow = optionalString(raw, 'workflow', 'compare');
       const agent = optionalString(raw, 'agent', 'compare');
       const provider = optionalStringArray(raw, 'provider', 'compare');
+      const per = optionalEnum(raw, 'per', 'compare', ['request', 'turn'] as const);
       const minSample = optionalNonNegativeInteger(raw, 'minSample', 'compare');
       const minFidelity = optionalEnum(raw, 'minFidelity', 'compare', FIDELITY);
       if (session !== undefined) opts.session = session;
@@ -78,6 +81,7 @@ export function createCompareTool(deps: CompareDeps = {}): ToolDefinition {
       if (workflow !== undefined) opts.workflow = workflow;
       if (agent !== undefined) opts.agent = agent;
       if (provider !== undefined) opts.provider = provider;
+      if (per !== undefined) opts.per = per;
       if (minSample !== undefined) opts.minSample = minSample;
       if (minFidelity !== undefined) opts.minFidelity = minFidelity;
       return withLedgerFreshness(callCompare(opts), deps.ledgerFreshness);

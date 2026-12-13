@@ -33,6 +33,7 @@ use crate::cli::GlobalArgs;
 use crate::render::error::report_error;
 use crate::render::progress::TaskProgress;
 
+mod findings;
 mod human;
 mod json;
 
@@ -89,9 +90,9 @@ pub struct HotspotsArgs {
     #[arg(long)]
     pub all: bool,
 
-    /// Group by a single dimension. Defaults to the full attribution
-    /// view; pass `bash`, `bash-verb`, `file`, or `subagent` to focus
-    /// a single rollup.
+    /// Choose attribution (default), bash, bash-verb, file, subagent
+    /// or project.
+    /// Project also groups findings and pattern reports.
     #[arg(long = "group-by", value_name = "DIM")]
     pub group_by: Option<String>,
 
@@ -187,6 +188,41 @@ fn resolve_pattern_selection(raw: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+#[derive(Debug, Clone, Copy)]
+enum FindingsView {
+    Unified,
+    Grouped,
+}
+
+fn hotspot_group(
+    group: Option<&str>,
+    patterns: Option<&str>,
+) -> Result<Option<HotspotsGroupBy>, String> {
+    let group_by = match group {
+        None => None,
+        Some("attribution") => Some(HotspotsGroupBy::Attribution),
+        Some("project") => Some(HotspotsGroupBy::Project),
+        Some("bash") => Some(HotspotsGroupBy::Bash),
+        Some("bash-verb") => Some(HotspotsGroupBy::BashVerb),
+        Some("file") => Some(HotspotsGroupBy::File),
+        Some("subagent") => Some(HotspotsGroupBy::Subagent),
+        Some(other) => {
+            return Err(format!(
+                "burn: unknown --group-by value \"{}\". Valid: attribution, bash, bash-verb, file, subagent, project",
+                other
+            ));
+        }
+    };
+
+    if group_by.is_some() && group_by != Some(HotspotsGroupBy::Project) && patterns.is_some() {
+        return Err(
+            "burn: --group-by and --patterns/--findings are mutually exclusive unless grouping by project.".to_string()
+        );
+    }
+
+    Ok(group_by)
+}
+
 pub fn run(globals: &GlobalArgs, args: HotspotsArgs) -> i32 {
     match run_inner(globals, args) {
         Ok(code) => code,
@@ -232,28 +268,13 @@ fn run_inner(globals: &GlobalArgs, args: HotspotsArgs) -> anyhow::Result<i32> {
         },
     };
 
-    let group_by = match args.group_by.as_deref() {
-        None => None,
-        Some("attribution") => Some(HotspotsGroupBy::Attribution),
-        Some("bash") => Some(HotspotsGroupBy::Bash),
-        Some("bash-verb") => Some(HotspotsGroupBy::BashVerb),
-        Some("file") => Some(HotspotsGroupBy::File),
-        Some("subagent") => Some(HotspotsGroupBy::Subagent),
-        Some(other) => {
-            eprintln!(
-                "burn: unknown --group-by value \"{}\". Valid: attribution, bash, bash-verb, file, subagent",
-                other
-            );
+    let group_by = match hotspot_group(args.group_by.as_deref(), patterns_arg) {
+        Ok(group) => group,
+        Err(message) => {
+            eprintln!("{message}");
             return Ok(2);
         }
     };
-
-    if group_by.is_some() && patterns_selection.is_some() {
-        eprintln!(
-            "burn: --group-by and --patterns/--findings are mutually exclusive (group-by selects an attribution rollup; patterns/findings drive the detector view)."
-        );
-        return Ok(2);
-    }
 
     let provider_filter: Option<Vec<String>> = args.provider.as_deref().and_then(|raw| {
         let parts: Vec<String> = raw
@@ -313,6 +334,11 @@ fn run_inner(globals: &GlobalArgs, args: HotspotsArgs) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let limit = if args.all { usize::MAX } else { DEFAULT_TOP_N };
-    emit_human(&result, limit, args.findings, args.rank_by)?;
+    let view = if args.findings {
+        FindingsView::Unified
+    } else {
+        FindingsView::Grouped
+    };
+    emit_human(&result, limit, view, args.rank_by)?;
     Ok(0)
 }

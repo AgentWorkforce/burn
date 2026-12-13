@@ -1,23 +1,25 @@
 //! Human-readable table rendering for `burn hotspots`.
 
 use relayburn_sdk::{
-    AttributionMethod, BashAggregation, BashVerbAggregation, FileAggregation, FindingPricingStatus,
+    AttributionMethod, BashAggregation, BashVerbAggregation, FileAggregation,
     HotspotsAttributionResult, HotspotsExcludedBreakdown, HotspotsExcludedSourceRow,
-    HotspotsResult, McpServerAggregation, SubagentAggregation, WasteFinding, WasteSeverity,
+    HotspotsResult, McpServerAggregation, SubagentAggregation,
 };
 
 use crate::render::format::{format_uint, format_usd, render_table};
 use crate::render::stdout::write_stdout;
 
+use super::findings::emit_findings;
 use super::*;
 
 pub(super) fn emit_human(
     result: &HotspotsResult,
     limit: usize,
-    findings_view: bool,
+    findings_view: super::FindingsView,
     rank_by: RankBy,
 ) -> std::io::Result<()> {
     match result {
+        HotspotsResult::Project { rows } => emit_projects(rows, limit, findings_view, rank_by)?,
         HotspotsResult::Attribution(a) => emit_human_attribution(a, limit, rank_by)?,
         // The single-axis group_by surfaces aren't yet tied to a golden
         // snapshot (the snapshot covers the default attribution view),
@@ -121,108 +123,35 @@ pub(super) fn emit_human(
                 ],
             )?;
         }
-        HotspotsResult::Findings { findings, .. } => {
-            if findings_view {
-                emit_findings_unified(findings)?;
-            } else {
-                emit_findings_grouped(findings, limit)?;
-            }
-        }
+        HotspotsResult::Findings { findings, .. } => emit_findings(findings, findings_view, limit)?,
     }
     Ok(())
 }
 
-fn emit_findings_unified(findings: &[WasteFinding]) -> std::io::Result<()> {
-    let mut out: Vec<String> = Vec::new();
-    out.push(String::new());
-    out.push(format!("findings: {}", format_uint(findings.len() as u64)));
-    out.push(String::new());
-    if findings.is_empty() {
-        out.push("  (no hotspot findings)".to_string());
-        out.push(String::new());
-        write_stdout(&out.join("\n"))?;
-        return Ok(());
-    }
-    let mut rows: Vec<Vec<String>> = vec![vec![
-        "severity".into(),
-        "kind".into(),
-        "session".into(),
-        "usd".into(),
-        "title".into(),
-    ]];
-    for f in findings {
-        let usd = finding_cost_label(f);
-        rows.push(vec![
-            severity_label(f.severity).to_string(),
-            f.kind.clone(),
-            f.session_id.chars().take(8).collect(),
-            usd,
-            truncate(&f.title, 80),
-        ]);
-    }
-    out.push(render_table(&rows));
-    out.push(String::new());
-    write_stdout(&out.join("\n"))
-}
-
-fn emit_findings_grouped(findings: &[WasteFinding], limit: usize) -> std::io::Result<()> {
-    let mut out: Vec<String> = Vec::new();
-    out.push(String::new());
-    out.push(format!("findings: {}", format_uint(findings.len() as u64)));
-    out.push(String::new());
-    if findings.is_empty() {
-        out.push("  (no hotspot findings)".to_string());
-        out.push(String::new());
-        write_stdout(&out.join("\n"))?;
-        return Ok(());
-    }
-    // Group by detector kind, preserving severity-sorted order of the
-    // sdk-emitted slice. Within each group we cap at `limit`.
-    use std::collections::BTreeMap;
-    let mut groups: BTreeMap<&str, Vec<&WasteFinding>> = BTreeMap::new();
-    for f in findings {
-        groups.entry(f.kind.as_str()).or_default().push(f);
-    }
-    for (kind, items) in &groups {
-        out.push(format!("{} ({})", kind, format_uint(items.len() as u64)));
-        let mut rows: Vec<Vec<String>> = vec![vec![
-            "severity".into(),
-            "session".into(),
-            "usd".into(),
-            "title".into(),
-        ]];
-        for f in items.iter().take(limit) {
-            let usd = finding_cost_label(f);
-            rows.push(vec![
-                severity_label(f.severity).to_string(),
-                f.session_id.chars().take(8).collect(),
-                usd,
-                truncate(&f.title, 70),
-            ]);
-        }
-        out.push(render_table(&rows));
-        out.push(String::new());
-    }
-    write_stdout(&out.join("\n"))
-}
-
-fn finding_cost_label(finding: &WasteFinding) -> String {
-    match finding.pricing_status {
-        FindingPricingStatus::Unpriced => "unpriced".to_string(),
-        FindingPricingStatus::Priced => finding
-            .estimated_savings
-            .usd_per_session
+fn emit_projects(
+    rows: &[relayburn_sdk::HotspotsProject],
+    limit: usize,
+    findings_view: super::FindingsView,
+    rank_by: RankBy,
+) -> std::io::Result<()> {
+    for row in rows.iter().take(limit) {
+        let cost = row
+            .total_cost
             .map(format_usd)
-            .unwrap_or_else(|| "—".to_string()),
+            .unwrap_or_else(|| "unpriced".into());
+        write_stdout(&format!(
+            "\n{}  {} tokens  {}\n",
+            row.project,
+            format_uint(row.total_tokens),
+            cost
+        ))?;
+        emit_human(&row.report, limit, findings_view, rank_by)?;
     }
-}
+    if rows.is_empty() {
+        write_stdout("(no matching projects)\n")?;
+    }
 
-fn severity_label(s: WasteSeverity) -> &'static str {
-    match s {
-        WasteSeverity::High => "high",
-        WasteSeverity::Warn => "warn",
-        WasteSeverity::Info => "info",
-    }
+    Ok(())
 }
 
 fn print_refusal(reason: Option<&str>) -> std::io::Result<()> {
@@ -690,7 +619,7 @@ fn sort_subagent(
     }
 }
 
-fn truncate(s: &str, n: usize) -> String {
+pub(super) fn truncate(s: &str, n: usize) -> String {
     let chars: Vec<char> = s.chars().collect();
     if chars.len() <= n {
         return s.to_string();

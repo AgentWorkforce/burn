@@ -219,17 +219,23 @@ pub struct DetectObservedBloatOptions<'a> {
     pub min_occurrences: Option<u64>,
 }
 
+type LookupKey<'a> = (SourceKind, &'a str, &'a str);
+
 #[derive(Default)]
-struct ToolUseLookup {
-    /// `(source, sessionId, toolUseId)` -> tool name (post `normalize_tool_name`).
-    tool_name_by_use_id: HashMap<(SourceKind, String, String), String>,
+struct ToolUseLookup<'a> {
+    /// `(source, sessionId, toolUseId)` -> raw tool name.
+    tool_name_by_use_id: HashMap<LookupKey<'a>, &'a str>,
     /// `(source, sessionId, toolUseId)` -> approxTokens from user-turn blocks.
-    approx_tokens_by_use_id: HashMap<(SourceKind, String, String), u64>,
+    approx_tokens_by_use_id: HashMap<LookupKey<'a>, u64>,
     /// `(source, sessionId, messageId)` -> model.
-    model_by_message_id: HashMap<(SourceKind, String, String), String>,
+    model_by_message_id: HashMap<LookupKey<'a>, &'a str>,
+    first_model_by_session: HashMap<(SourceKind, &'a str), &'a str>,
 }
 
-fn build_lookup(user_turns: &[UserTurnRecord], turns: &[TurnRecord]) -> ToolUseLookup {
+fn build_lookup<'a>(
+    user_turns: &'a [UserTurnRecord],
+    turns: &'a [TurnRecord],
+) -> ToolUseLookup<'a> {
     let mut lookup = ToolUseLookup::default();
     for ut in user_turns {
         for block in &ut.blocks {
@@ -242,41 +248,38 @@ fn build_lookup(user_turns: &[UserTurnRecord], turns: &[TurnRecord]) -> ToolUseL
             if block.approx_tokens == 0 {
                 continue;
             }
-            lookup.approx_tokens_by_use_id.insert(
-                (ut.source, ut.session_id.clone(), tu.to_string()),
-                block.approx_tokens,
-            );
+            lookup
+                .approx_tokens_by_use_id
+                .insert((ut.source, &ut.session_id, tu), block.approx_tokens);
         }
     }
     for t in turns {
-        lookup.model_by_message_id.insert(
-            (t.source, t.session_id.clone(), t.message_id.clone()),
-            t.model.clone(),
-        );
+        lookup
+            .first_model_by_session
+            .entry((t.source, &t.session_id))
+            .or_insert(&t.model);
+        lookup
+            .model_by_message_id
+            .insert((t.source, &t.session_id, &t.message_id), &t.model);
         for call in &t.tool_calls {
             if call.id.is_empty() {
                 continue;
             }
-            lookup.tool_name_by_use_id.insert(
-                (t.source, t.session_id.clone(), call.id.clone()),
-                call.name.clone(),
-            );
+            lookup
+                .tool_name_by_use_id
+                .insert((t.source, &t.session_id, &call.id), &call.name);
         }
     }
     lookup
 }
 
-/// p95 of a slice of values using the nearest-rank definition. Empty → 0.
-fn percentile(values: &[u64], p: f64) -> u64 {
-    if values.is_empty() {
+/// Nearest-rank p95 in place. ceil(0.95 * n) = n - floor(n / 20).
+fn p95(values: &mut [u64]) -> u64 {
+    let Some(last) = values.len().checked_sub(1) else {
         return 0;
-    }
-    let mut sorted: Vec<u64> = values.to_vec();
-    sorted.sort_unstable();
-    let n = sorted.len() as f64;
-    let raw = (p / 100.0 * n).ceil() as i64 - 1;
-    let idx = raw.clamp(0, sorted.len() as i64 - 1) as usize;
-    sorted[idx]
+    };
+    let index = last - values.len() / 20;
+    *values.select_nth_unstable(index).1
 }
 
 fn price_carry_cost(tokens: u64, model: &str, source: SourceKind, pricing: &PricingTable) -> f64 {
@@ -297,10 +300,13 @@ fn is_carrier_event(e: &ToolResultEventRecord) -> bool {
     )
 }
 
-fn size_event_tokens(e: &ToolResultEventRecord, lookup: &ToolUseLookup) -> Option<u64> {
+fn use_key(e: &ToolResultEventRecord) -> LookupKey<'_> {
+    (e.source, &e.session_id, &e.tool_use_id)
+}
+
+fn size_event_tokens(e: &ToolResultEventRecord, lookup: &ToolUseLookup<'_>) -> Option<u64> {
     if is_carrier_event(e) {
-        let key = (e.source, e.session_id.clone(), e.tool_use_id.clone());
-        if let Some(&enriched) = lookup.approx_tokens_by_use_id.get(&key) {
+        if let Some(&enriched) = lookup.approx_tokens_by_use_id.get(&use_key(e)) {
             return Some(enriched);
         }
     }
@@ -310,17 +316,33 @@ fn size_event_tokens(e: &ToolResultEventRecord, lookup: &ToolUseLookup) -> Optio
     }
 }
 
-fn first_model_for_session<'a>(
-    turns: &'a [TurnRecord],
-    source: SourceKind,
-    session_id: &str,
-) -> Option<&'a str> {
-    for t in turns {
-        if t.source == source && t.session_id == session_id {
-            return Some(&t.model);
-        }
+fn event_model<'a>(e: &ToolResultEventRecord, lookup: &ToolUseLookup<'a>) -> Option<&'a str> {
+    e.message_id
+        .as_deref()
+        .and_then(|mid| {
+            lookup
+                .model_by_message_id
+                .get(&(e.source, &e.session_id, mid))
+        })
+        .or_else(|| {
+            lookup
+                .first_model_by_session
+                .get(&(e.source, &e.session_id))
+        })
+        .copied()
+}
+
+fn observed_threshold(events: &[ToolResultEventRecord], lookup: &ToolUseLookup<'_>) -> u64 {
+    let mut all_tokens: Vec<_> = events
+        .iter()
+        .filter_map(|e| size_event_tokens(e, lookup))
+        .filter(|&t| t > 0)
+        .collect();
+    if all_tokens.len() < P95_SAMPLE_FLOOR {
+        DEFAULT_BLOAT_TOKEN_THRESHOLD
+    } else {
+        DEFAULT_BLOAT_TOKEN_THRESHOLD.max(p95(&mut all_tokens))
     }
-    None
 }
 
 pub fn detect_observed_bloat(opts: &DetectObservedBloatOptions<'_>) -> Vec<ToolOutputBloat> {
@@ -331,78 +353,50 @@ pub fn detect_observed_bloat(opts: &DetectObservedBloatOptions<'_>) -> Vec<ToolO
     let lookup = build_lookup(opts.user_turns, opts.turns);
     let min_occurrences = opts.min_occurrences.unwrap_or(DEFAULT_MIN_OCCURRENCES);
 
-    let mut all_tokens: Vec<u64> = Vec::new();
-    for e in events {
-        if let Some(t) = size_event_tokens(e, &lookup) {
-            if t > 0 {
-                all_tokens.push(t);
-            }
-        }
-    }
-    let p95 = if all_tokens.len() >= P95_SAMPLE_FLOOR {
-        percentile(&all_tokens, 95.0)
-    } else {
-        0
-    };
     let threshold = opts
         .threshold
-        .unwrap_or_else(|| DEFAULT_BLOAT_TOKEN_THRESHOLD.max(p95));
+        .unwrap_or_else(|| observed_threshold(events, &lookup));
 
-    struct Bucket {
+    #[derive(Default)]
+    struct Bucket<'a> {
         tokens: Vec<u64>,
-        sessions: HashSet<String>,
+        sessions: HashSet<&'a str>,
         cost: f64,
     }
-    let mut buckets: HashMap<(SourceKind, String), Bucket> = HashMap::new();
+    let mut buckets: HashMap<(SourceKind, &str), Bucket<'_>> = HashMap::new();
     for e in events {
         let Some(tokens) = size_event_tokens(e, &lookup) else {
             continue;
         };
-        if tokens == 0 || tokens <= threshold {
+        if tokens <= threshold {
             continue;
         }
-        let use_key = (e.source, e.session_id.clone(), e.tool_use_id.clone());
-        let raw_name = lookup.tool_name_by_use_id.get(&use_key);
-        let tool_name = match raw_name {
-            Some(name) => normalize_tool_name(name).to_string(),
-            None => "<unknown>".to_string(),
-        };
-        let bucket_key = (e.source, tool_name);
-        let bucket = buckets.entry(bucket_key).or_insert_with(|| Bucket {
-            tokens: Vec::new(),
-            sessions: HashSet::new(),
-            cost: 0.0,
-        });
+        let tool_name = lookup
+            .tool_name_by_use_id
+            .get(&use_key(e))
+            .copied()
+            .map_or("<unknown>", normalize_tool_name);
+        let bucket = buckets.entry((e.source, tool_name)).or_default();
         bucket.tokens.push(tokens);
-        bucket.sessions.insert(e.session_id.clone());
-        let model = e
-            .message_id
-            .as_deref()
-            .and_then(|mid| {
-                lookup
-                    .model_by_message_id
-                    .get(&(e.source, e.session_id.clone(), mid.to_string()))
-                    .map(String::as_str)
-            })
-            .or_else(|| first_model_for_session(opts.turns, e.source, &e.session_id));
-        if let Some(model) = model {
+        bucket.sessions.insert(&e.session_id);
+        if let Some(model) = event_model(e, &lookup) {
             bucket.cost += price_carry_cost(tokens, model, e.source, opts.pricing);
         }
     }
 
     let mut out: Vec<ToolOutputBloat> = Vec::new();
-    for ((source, tool_name), bucket) in buckets {
+    for ((source, tool_name), mut bucket) in buckets {
         if (bucket.tokens.len() as u64) < min_occurrences {
             continue;
         }
         let max = *bucket.tokens.iter().max().unwrap_or(&0);
-        let p95tokens = percentile(&bucket.tokens, 95.0);
-        let mut evidence: Vec<String> = bucket.sessions.into_iter().collect();
+        let p95tokens = p95(&mut bucket.tokens);
+        let mut evidence: Vec<String> = bucket.sessions.into_iter().map(str::to_owned).collect();
         evidence.sort();
         out.push(ToolOutputBloat {
             source,
             kind: ToolOutputBloatKind::ObservedBloat,
-            tool_name,
+            tool_name: tool_name.to_owned(),
             configured_limit: None,
             evidenced_max_output: max,
             evidenced_p95_output: Some(p95tokens),
@@ -425,7 +419,7 @@ pub fn detect_observed_bloat(opts: &DetectObservedBloatOptions<'_>) -> Vec<ToolO
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
-pub struct DetectToolOutputBloatOptions<'a> {
+pub(crate) struct DetectToolOutputBloatOptions<'a> {
     pub settings: &'a [LoadedClaudeSettings],
     pub tool_result_events: &'a [ToolResultEventRecord],
     pub user_turns: &'a [UserTurnRecord],

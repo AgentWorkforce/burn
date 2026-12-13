@@ -31,7 +31,7 @@ export interface ContextEfficiencySummary {
 /**
  * Mirror of `sdk::HotspotsGroupBy`. Wire values match
  * The Node facade's
- * `'attribution' | 'bash' | 'bash-verb' | 'file' | 'subagent' |
+ * `'attribution' | 'bash' | 'bash-verb' | 'file' | 'subagent' | 'project' |
  * 'findings'` literal union.
  */
 export const enum HotspotsGroupBy {
@@ -40,6 +40,8 @@ export const enum HotspotsGroupBy {
   BashVerb = 'bash-verb',
   File = 'file',
   Subagent = 'subagent',
+  /** Partition attribution or findings by project. */
+  Project = 'project',
   Findings = 'findings'
 }
 export interface HotspotsOptions {
@@ -68,6 +70,19 @@ export declare function hotspots(opts?: HotspotsOptions | undefined | null): imp
  * unknown model prices as `costUsdMicros: null`, never zero.
  */
 export declare function priceUsage(opts: JsonValue): import('./index').UsagePrices
+/** Harness that will write a session after launch. */
+export const enum PendingStampHarness {
+  /** Claude Code. */
+  Claude = 'claude',
+  /** Codex. */
+  Codex = 'codex',
+  /** OpenCode. */
+  Opencode = 'opencode',
+  /** Cursor agent. */
+  Cursor = 'cursor',
+  /** Grok CLI. */
+  Grok = 'grok'
+}
 export interface MeasureSessionOptions {
   inputPath: string
   harness: string
@@ -148,11 +163,6 @@ export interface LedgerFreshness {
  * presenters can attach this data to their own response envelopes.
  */
 export declare function ledgerFreshness(opts?: LedgerFreshnessOptions | undefined | null): Promise<LedgerFreshness>
-export const enum PendingStampHarness {
-  Claude = 'claude',
-  Codex = 'codex',
-  Opencode = 'opencode'
-}
 export interface WritePendingStampOptions {
   harness: PendingStampHarness
   cwd: string
@@ -379,6 +389,8 @@ export interface OverheadTrimOptions {
  */
 export declare function overheadTrim(opts?: OverheadTrimOptions | undefined | null): import('./index').OverheadTrimResult
 export interface CompareOptions {
+  /** Count individual model requests (default) or whole Codex tasks. */
+  per?: string
   /** Required: at least two model names to compare. */
   models: Array<string>
   session?: string
@@ -421,7 +433,7 @@ export interface SearchHit {
   source: string
   /** FTS5 BM25 rank (lower = better match). */
   rank: number
-  /** `<b>…</b>`-highlighted snippet around the matching tokens. */
+  /** `<b>…</b>` marks matches. Source `&`, `<`, `>` use `&amp;`, `&lt;`, `&gt;`. */
   snippet: string
 }
 export interface SearchResult {

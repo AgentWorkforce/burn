@@ -1,4 +1,8 @@
 use super::*;
+use crate::session_metrics::turn_total_tokens;
+mod grouping;
+pub use grouping::CountUnit;
+use grouping::{grouped_report, rows_for_axis};
 
 // ---------------------------------------------------------------------------
 // summary
@@ -136,12 +140,7 @@ pub(crate) fn compute_summary(turns: &[TurnRecord], pricing: &PricingTable) -> S
 
     for t in turns {
         let cost = cost_for_turn(t, pricing).map(|c| c.total).unwrap_or(0.0);
-        let tokens = t.usage.input
-            + t.usage.output
-            + t.usage.reasoning
-            + t.usage.cache_read
-            + t.usage.cache_create_5m
-            + t.usage.cache_create_1h;
+        let tokens = turn_total_tokens(t);
         total_tokens += tokens;
         total_cost += cost;
 
@@ -210,7 +209,7 @@ fn compute_summary_by_tag(
 
     for e in enriched {
         let value = e.enrichment.get(tag).cloned();
-        let tokens = total_tokens_for_turn(&e.turn);
+        let tokens = turn_total_tokens(&e.turn);
         let cost = cost_for_turn(&e.turn, pricing)
             .map(|c| c.total)
             .unwrap_or(0.0);
@@ -241,15 +240,6 @@ fn compute_summary_by_tag(
     out
 }
 
-fn total_tokens_for_turn(t: &TurnRecord) -> u64 {
-    t.usage.input
-        + t.usage.output
-        + t.usage.reasoning
-        + t.usage.cache_read
-        + t.usage.cache_create_5m
-        + t.usage.cache_create_1h
-}
-
 // ---------------------------------------------------------------------------
 // richer summary report
 // ---------------------------------------------------------------------------
@@ -273,6 +263,9 @@ pub struct SummaryReportOptions {
     pub providers: Option<Vec<String>>,
     #[serde(default)]
     pub mode: SummaryReportMode,
+    /// Count individual model requests (default) or whole Codex tasks.
+    #[serde(default)]
+    pub per: CountUnit,
     #[serde(default)]
     pub include_quality: bool,
     pub ledger_home: Option<PathBuf>,
@@ -282,9 +275,13 @@ pub struct SummaryReportOptions {
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum SummaryReportMode {
     Grouped {
-        #[serde(default)]
+        #[serde(default, alias = "byProvider")]
         by_provider: bool,
     },
+    /// Aggregate by canonical project key, falling back to the project path.
+    ByProject,
+    /// Aggregate by the harness that generated the usage.
+    ByHarness,
     ByTool,
     BySubagentType,
     ByRelationship {
@@ -292,7 +289,7 @@ pub enum SummaryReportMode {
         subagent: bool,
     },
     SubagentTree {
-        #[serde(default)]
+        #[serde(default, alias = "sessionId")]
         session_id: Option<String>,
     },
 }
@@ -309,6 +306,10 @@ pub enum SummaryGroupBy {
     Model,
     Provider,
     Tag,
+    /// Each row holds one project across all harnesses.
+    Project,
+    /// Each row holds one harness across all projects.
+    Harness,
 }
 
 impl SummaryGroupBy {
@@ -317,6 +318,8 @@ impl SummaryGroupBy {
             Self::Model => "model",
             Self::Provider => "provider",
             Self::Tag => "tag",
+            Self::Project => "project",
+            Self::Harness => "harness",
         }
     }
 
@@ -325,6 +328,8 @@ impl SummaryGroupBy {
             Self::Model => "byModel",
             Self::Provider => "byProvider",
             Self::Tag => "byTag",
+            Self::Project => "byProject",
+            Self::Harness => "byHarness",
         }
     }
 }
@@ -349,6 +354,12 @@ pub struct SummaryGroupedReport {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tag_values: Vec<Option<String>>,
     pub turn_count: u64,
+    /// Request and task denominators stay available regardless of `per`.
+    pub requests: u64,
+    /// Number of stored turn records before expanding Codex tasks into requests.
+    pub turn_records: u64,
+    /// Average cost in USD, absent when no requests or incomplete pricing.
+    pub cost_per_request: Option<f64>,
     /// Headline context-to-output ratio and per-session p50/p95/max context
     /// sizes. Computed in the SDK so all presenters share the definition.
     pub context_efficiency: ContextEfficiencySummary,
@@ -504,20 +515,19 @@ impl LedgerHandle {
     /// grouped summary). Fetches the `--since` window once, then partitions the
     /// turns by `ts` into `bucket_secs`-wide buckets and aggregates each — a
     /// pure per-turn fold, so per-bucket totals sum back to the un-bucketed
-    /// total. Supported only for the default grouped (`byModel`/`byProvider`)
-    /// summary; the tool/subagent/relationship attribution modes are rejected.
+    /// total. Supports grouping by model, provider, project, or harness.
+    /// Tool, subagent, and relationship attribution modes are rejected.
     pub fn summary_timeseries(
         &self,
         opts: SummaryReportOptions,
         bucket_secs: u64,
     ) -> Result<SummaryTimeseries> {
-        let by_provider = match &opts.mode {
-            SummaryReportMode::Grouped { by_provider } => *by_provider,
-            _ => anyhow::bail!(
-                "--bucket is only supported with the default grouped summary, not \
+        let group_by = opts.mode.axis().ok_or_else(|| {
+            anyhow::anyhow!(
+                "--bucket is only supported for model, provider, project, or harness grouping, not \
                  --by-tool/--by-subagent-type/--by-relationship/--subagent-tree"
-            ),
-        };
+            )
+        })?;
         if opts.group_by_tag.is_some() {
             anyhow::bail!("--bucket is not supported with --group-by-tag");
         }
@@ -541,7 +551,6 @@ impl LedgerHandle {
             provider_filter.as_ref(),
         );
         let turns = summary_turns_from_enriched(&enriched);
-
         let partitioned = super::partition_into_buckets(turns, &q, bucket_secs, |t| &t.ts)?;
         let Some((buckets, per_bucket)) = partitioned else {
             return Ok(SummaryTimeseries {
@@ -550,27 +559,15 @@ impl LedgerHandle {
             });
         };
 
-        let group_by = if by_provider {
-            SummaryGroupBy::Provider
-        } else {
-            SummaryGroupBy::Model
-        };
-        let out = per_bucket
-            .into_iter()
+        let out = opts
+            .per
+            .apply_buckets(per_bucket, &pricing)
             .enumerate()
-            .map(|(i, bturns)| {
-                let (unpriced_turns, _) = tally_unpriced(&bturns, &pricing);
-                let rows = if by_provider {
-                    aggregate_by_provider(&bturns, AggregateByProviderOptions::new(&pricing))
-                        .into_iter()
-                        .map(summary_provider_to_aggregate_row)
-                        .collect::<Vec<_>>()
-                } else {
-                    summary_aggregate_by_model(&bturns, &pricing)
-                };
+            .map(|(i, (bturns, unpriced_turns))| {
+                let rows = rows_for_axis(&bturns, &pricing, group_by)?;
                 let total_cost = sum_costs(rows.iter().map(|r| &r.cost));
-                let total_tokens: u64 = bturns.iter().map(total_tokens_for_turn).sum();
-                SummaryBucket {
+                let total_tokens: u64 = bturns.iter().map(turn_total_tokens).sum();
+                Ok(SummaryBucket {
                     start: buckets.start_iso(i),
                     end: buckets.end_iso(i),
                     turn_count: TurnRecord::total_requests(&bturns),
@@ -579,9 +576,9 @@ impl LedgerHandle {
                     total_cost,
                     group_by,
                     rows,
-                }
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>>>()?;
 
         Ok(SummaryTimeseries {
             bucket_secs,
@@ -633,60 +630,10 @@ impl LedgerHandle {
         let turns = summary_turns_from_enriched(&enriched);
 
         match opts.mode {
-            SummaryReportMode::Grouped { by_provider } => {
-                let (group_by, tag_key, tag_values, rows) = if let Some(tag_key) =
-                    opts.group_by_tag.as_deref()
-                {
-                    let (rows, values) = summary_aggregate_by_tag(&enriched, tag_key, &pricing);
-                    (SummaryGroupBy::Tag, Some(tag_key.to_string()), values, rows)
-                } else if by_provider {
-                    (
-                        SummaryGroupBy::Provider,
-                        None,
-                        Vec::new(),
-                        aggregate_by_provider(&turns, AggregateByProviderOptions::new(&pricing))
-                            .into_iter()
-                            .map(summary_provider_to_aggregate_row)
-                            .collect(),
-                    )
-                } else {
-                    (
-                        SummaryGroupBy::Model,
-                        None,
-                        Vec::new(),
-                        summary_aggregate_by_model(&turns, &pricing),
-                    )
-                };
-                let total_cost = sum_costs(rows.iter().map(|r| &r.cost));
-                let fidelity = summarize_fidelity(&turns);
-                let per_cell_fidelity = summary_per_cell_fidelity_to_value(&rows, group_by);
-                let replacement_savings = summarize_replacement_savings(&turns, None);
-                let quality = if opts.include_quality {
-                    Some(compute_summary_quality_for_turns(&self.inner, &turns)?)
-                } else {
-                    None
-                };
-                let stop_reasons = StopReasonCounts::from_turns(&turns);
-                let subagents = crate::source::summary_subagent_counts(&turns, &self.inner);
-                let (unpriced_turns, unpriced_models) = tally_unpriced(&turns, &pricing);
-                Ok(SummaryReport::Grouped(SummaryGroupedReport {
-                    group_by,
-                    tag_key,
-                    tag_values,
-                    turn_count: TurnRecord::total_requests(&turns),
-                    context_efficiency: compute_context_efficiency_for_summary(&turns),
-                    rows,
-                    total_cost,
-                    fidelity,
-                    per_cell_fidelity,
-                    replacement_savings,
-                    stop_reasons,
-                    subagents,
-                    quality,
-                    unpriced_turns,
-                    unpriced_models,
-                    reasoning_efforts: crate::reasoning_effort_rows(&turns, &pricing),
-                }))
+            SummaryReportMode::Grouped { .. }
+            | SummaryReportMode::ByProject
+            | SummaryReportMode::ByHarness => {
+                grouped_report(&self.inner, opts, &enriched, turns, &pricing)
             }
             SummaryReportMode::ByTool => {
                 let attribution_turns =

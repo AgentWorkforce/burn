@@ -61,6 +61,15 @@ static TOOL_ALIASES: phf::Map<&'static str, &'static str> = phf_map! {
     "resume_agent"      => "Task",
     "view_image"        => "Read",
     "read_mcp_resource" => "Read",
+    // Cursor and Grok
+    "edit_file"         => "Edit",
+    "run_terminal_cmd"  => "Bash",
+    "codebase_search"   => "Grep",
+    "Shell"             => "Bash",
+    "StrReplace"        => "Edit",
+    "ApplyPatch"        => "Edit",
+    "CallMcpTool"       => "Mcp",
+    "WebSearch"         => "WebFetch",
     // OpenCode (lowercase names)
     "read"     => "Read",
     "write"    => "Write",
@@ -480,22 +489,32 @@ fn strip_env(cmd: &str) -> String {
 }
 
 pub fn count_retries(tool_calls: &[ToolCall]) -> u64 {
-    let mut retries: u64 = 0;
-    let mut seen_edit = false;
-    let mut seen_bash_after_edit = false;
-    for tc in tool_calls {
-        let name = normalize_tool_name(&tc.name);
-        if EDIT_TOOLS.contains(name) {
-            if seen_edit && seen_bash_after_edit {
-                retries += 1;
-                seen_bash_after_edit = false;
+    RetryTracker::default().count(tool_calls)
+}
+
+/// Edit/check state shared by all segments of one task.
+#[derive(Default)]
+pub(crate) struct RetryTracker {
+    seen_edit: bool,
+    checked: bool,
+}
+
+impl RetryTracker {
+    /// Count retries completed by this segment, retaining state for the next.
+    pub(crate) fn count(&mut self, calls: &[ToolCall]) -> u64 {
+        let mut retries = 0;
+        for call in calls {
+            let name = normalize_tool_name(&call.name);
+            if EDIT_TOOLS.contains(name) {
+                retries += u64::from(self.checked);
+                self.seen_edit = true;
+                self.checked = false;
+            } else if name == "Bash" && self.seen_edit {
+                self.checked = true;
             }
-            seen_edit = true;
-        } else if name == "Bash" && seen_edit {
-            seen_bash_after_edit = true;
         }
+        retries
     }
-    retries
 }
 
 // ---------------------------------------------------------------------------

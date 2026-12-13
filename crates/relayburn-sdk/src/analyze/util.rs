@@ -146,9 +146,8 @@ pub(crate) fn truncate_chars(s: &str, max: usize) -> String {
 /// `ceil(p * len) - 1`, clamped into range — the rank convention the TS analyze
 /// port uses for per-session cost percentiles.
 ///
-/// Callers must pass a sorted slice. Note this differs from the byte-oriented
-/// percentile in `tool_output_bloat`, which sorts internally and scales `p`
-/// over `0..=100`.
+/// Callers must pass a sorted slice. The tool output detector instead
+/// selects its single p95 rank in place from unsorted samples.
 pub(crate) fn percentile<T: Copy + Default>(sorted: &[T], p: f64) -> T {
     if sorted.is_empty() {
         return T::default();

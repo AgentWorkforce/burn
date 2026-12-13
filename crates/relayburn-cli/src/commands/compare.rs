@@ -174,26 +174,25 @@ fn run_inner(globals: &GlobalArgs, args: CompareArgs) -> Result<i32> {
     progress.set_task("opening ledger");
     let handle = Ledger::open(ledger_opts)?;
 
+    let opts = CompareOptions {
+        per: args.per,
+        models,
+        session: args.session,
+        project: args.project,
+        since: args.since,
+        workflow: args.workflow,
+        agent: args.agent,
+        provider: provider_filter,
+        min_sample: Some(min_sample),
+        min_fidelity: Some(min_fidelity),
+        ledger_home: None,
+    };
     // `--bucket` switches to a per-bucket time-series via the SDK verb.
     // Parsing/validation already happened above, before the ledger was opened.
     if let Some(bucket_secs) = bucket_secs {
         progress.set_task("building comparison time-series");
         let series = handle
-            .compare_timeseries(
-                CompareOptions {
-                    models: models.clone(),
-                    session: args.session.clone(),
-                    project: args.project.clone(),
-                    since: args.since.clone(),
-                    workflow: args.workflow.clone(),
-                    agent: args.agent.clone(),
-                    provider: provider_filter.clone(),
-                    min_sample: Some(min_sample),
-                    min_fidelity: Some(min_fidelity),
-                    ledger_home: None,
-                },
-                bucket_secs,
-            )
+            .compare_timeseries(opts, bucket_secs)
             .inspect_err(|_| progress.finish_and_clear())?;
         progress.finish_and_clear();
         if globals.json {
@@ -222,18 +221,7 @@ fn run_inner(globals: &GlobalArgs, args: CompareArgs) -> Result<i32> {
     //    the returned `CompareResult`.
     progress.set_task("building comparison");
     let result = handle
-        .compare(CompareOptions {
-            models: models.clone(),
-            session: args.session.clone(),
-            project: args.project.clone(),
-            since: args.since.clone(),
-            workflow: args.workflow.clone(),
-            agent: args.agent.clone(),
-            provider: provider_filter,
-            min_sample: Some(min_sample),
-            min_fidelity: Some(min_fidelity),
-            ledger_home: None,
-        })
+        .compare(opts)
         .inspect_err(|_| progress.finish_and_clear())?;
     progress.finish_and_clear();
 
