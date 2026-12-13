@@ -25,6 +25,7 @@ const STORE_KEY: &str = "relayhistoryStore";
 const PENDING_KEY: &str = "relayhistoryPending";
 const COPIES_KEY: &str = "copiedHistoryChecked";
 const SOURCES_PROJECTS_KEY: &str = "sourcesAndProjectsImported";
+const TURN_SCOPE_KEY: &str = "sessionScopedTurnsChecked";
 
 /// Change kinds that move a session's records: its catalog row and its
 /// evidence. Prompt history, presences and connector observations do not.
@@ -45,17 +46,40 @@ pub(super) fn stored(ledger: &Ledger) -> Option<Watermark> {
     serde_json::from_value(cursors(ledger)?.get(KEY)?.clone()).ok()
 }
 
-/// On upgrade, include the two newly supported harnesses and delegated
-/// work whose project an older ledger may have attributed to a scratch
-/// directory. Revisit their evidence once alongside ordinary changes.
-pub(super) fn backfill_sources_and_projects(
+/// Earlier ledgers deduplicated by shape across unrelated sessions.
+/// Their inference rows still identify the sessions to re-read. Use the
+/// existing change-feed import so unavailable transcripts are left alone.
+pub(super) fn backfill(
     ledger: &Ledger,
     store: &SessionStore,
     changed: &mut BTreeSet<SessionIdentity>,
 ) -> anyhow::Result<bool> {
-    if cursors(ledger).is_some_and(|c| c.get(SOURCES_PROJECTS_KEY) == Some(&json!(true))) {
-        return Ok(false);
+    let saved = cursors(ledger).unwrap_or_default();
+    let check_turns = saved[TURN_SCOPE_KEY] != true;
+    if check_turns {
+        for (kind, id) in ledger.sessions_missing_turns()? {
+            let source = ai_hist::Source::ALL.iter().find(|&&source| {
+                crate::source::source_kind(source).is_some_and(|s| s.wire_str() == kind)
+            });
+            if let Some(source) = source {
+                changed.insert(SessionIdentity::new(source.as_str(), id));
+            }
+        }
     }
+    if saved[SOURCES_PROJECTS_KEY] == true {
+        return Ok(check_turns);
+    }
+    backfill_sources_and_projects(store, changed)?;
+    Ok(true)
+}
+
+/// On upgrade, include the two newly supported harnesses and delegated
+/// work whose project an older ledger may have attributed to a scratch
+/// directory. Revisit their evidence once alongside ordinary changes.
+fn backfill_sources_and_projects(
+    store: &SessionStore,
+    changed: &mut BTreeSet<SessionIdentity>,
+) -> anyhow::Result<()> {
     // Uncatalogued identities include Claude sidecars and Codex child
     // threads. Their own evidence can carry an inherited key.
     let mut candidates = every_session(store)?;
@@ -70,7 +94,7 @@ pub(super) fn backfill_sources_and_projects(
         }
     }
     changed.extend(candidates);
-    Ok(true)
+    Ok(())
 }
 
 /// The store database the ledger was last ingested from.
@@ -115,6 +139,7 @@ pub(super) fn store(
         .unwrap_or_else(|| json!({}));
     cursors[KEY] = json!(watermark);
     cursors[SOURCES_PROJECTS_KEY] = json!(true);
+    cursors[TURN_SCOPE_KEY] = json!(true);
     cursors[STORE_KEY] = json!(store_db);
     cursors[PENDING_KEY] = pending_json(pending);
     ledger.write_cursors(&cursors.to_string())?;

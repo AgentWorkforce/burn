@@ -129,7 +129,7 @@ fn analyze_with_billing(
         .ok_or_else(|| anyhow!("unsupported session source {}", evidence.session.source))?;
     let children = &settings.delegated_children;
     let records = records_with_children(evidence, children, billing);
-    let pricing = load_pricing(settings.pricing_path.as_deref());
+    let pricing = load_pricing(settings.pricing_path.as_deref()).with_requests(&records);
     let inputs = Inputs {
         harness,
         evidence,

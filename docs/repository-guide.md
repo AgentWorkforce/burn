@@ -648,6 +648,14 @@ checks the upstream payload for regressions and runs the Rust SDK test suite.
 User overrides live at `$RELAYBURN_HOME/models.dev.json` and take precedence at
 lookup time.
 
+Long-context rates apply to individual model requests. A Codex task may
+span many requests. When the recorded requests account for all of the
+task's usage, Burn prices each request and adds the results. If the
+breakdown is missing or inconsistent, Burn uses the base rate for that
+multi-request task. The estimate can then be low if a request actually
+crossed a pricing threshold. Changing `--per` changes the denominator
+without changing the bill.
+
 ## What this is for
 
 Agent spend happens in a blind spot. You can see a daily dollar total, and

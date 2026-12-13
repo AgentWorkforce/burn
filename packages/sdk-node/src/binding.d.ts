@@ -108,6 +108,27 @@ export interface AnalyzeSessionOptions {
 }
 /** Every burn analyzer over one session; returns `burn.session-analysis.v1`. */
 export declare function analyzeSession(opts: AnalyzeSessionOptions): BigIntPromoting
+/** Assistant turn outcomes in a compact summary. */
+export interface StopReasonCounts {
+  /** Completed turns. */
+  endTurn: bigint
+  /** Turns that reached the output token limit. */
+  maxTokens: bigint
+  /** Paused turns. */
+  pauseTurn: bigint
+  /** Turns stopped by a configured sequence. */
+  stopSequence: bigint
+  /** Turns requesting a tool call. */
+  toolUse: bigint
+  /** Turns ending in a refusal. */
+  refusal: bigint
+  /** Turns aborted by the harness. */
+  aborted: bigint
+  /** Turns with an unrecognized stop reason. */
+  silent: bigint
+  /** Turns without a recorded stop reason. */
+  none: bigint
+}
 /** Version/capability handshake for SDK-owned report contracts. */
 export declare function capabilities(): import('./index').ReportCapabilities
 /**
@@ -253,6 +274,12 @@ export interface Summary {
   byModel: Array<SummaryModelRow>
   byTag?: Array<SummaryTagRow>
   replacementSavings?: ReplacementSavingsSummary
+  /** How each assistant turn ended, including turns with no recorded reason. */
+  stopReasons: StopReasonCounts
+  /** Turn count excluded from the priced total. */
+  unpricedTurns: bigint
+  /** Models with no known price, omitted when all turns were priced. */
+  unpricedModels?: Array<string>
 }
 export declare function summary(opts?: SummaryOptions | undefined | null): Summary
 export interface SessionCostOptions {
@@ -261,7 +288,7 @@ export interface SessionCostOptions {
   ledgerHome?: string
 }
 export interface SessionCostResult {
-  sessionId?: string
+  sessionId: string | null
   /**
    * Total cost in USD, rounded to 6 decimal places. Surfaced as
    * `totalUSD` (screaming USD) to match the Node facade contract —

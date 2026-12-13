@@ -258,6 +258,27 @@ fn grouped_findings_only_apply_claude_settings_to_their_checkout() {
         );
     }
     handle.raw_mut().append_turns(&turns).unwrap();
+    // Selecting a project without grouping must use that checkout as
+    // well. An ambiguous project key cannot pick one checkout's settings.
+    for (project, expected) in [("a", 1), ("b", 0), ("c", 0), ("d", 0)] {
+        let HotspotsResult::Findings { findings, .. } = handle
+            .hotspots(HotspotsOptions {
+                project: Some(project.into()),
+                patterns: Some(vec!["tool-output-bloat".into()]),
+                ..Default::default()
+            })
+            .unwrap()
+        else {
+            panic!("expected findings");
+        };
+        assert_eq!(findings.len(), expected, "project {project}");
+        if let Some(finding) = findings.first() {
+            assert_eq!(
+                Path::new(&finding.session_id),
+                dir.path().join("a/.claude/settings.json")
+            );
+        }
+    }
     let HotspotsResult::Project { rows } = handle
         .hotspots(HotspotsOptions {
             group_by: Some(HotspotsGroupBy::Project),

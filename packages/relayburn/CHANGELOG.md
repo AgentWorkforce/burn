@@ -4,6 +4,11 @@ All notable changes to `relayburn`.
 
 ## [Unreleased]
 
+- Reading an incomplete legacy snapshot preserves the ledger. Replaying imported stamps avoids duplicate entries and respects message ranges.
+- `burn ingest` preserves independent turns with matching usage and checks older ledgers for missing turns.
+- Codex reports apply long-context pricing per request when the request breakdown is complete. A multi-request total alone uses the base rate.
+- `burn hotspots --project` checks the selected checkout's Claude settings even when run from another directory.
+- `burn mcp-server` rejects malformed filters on `burn__sessionCost` and `burn__fingerprint`.
 - `burn ingest`, `burn analyze` and `burn measure` support Cursor and Grok CLI sessions.
 - `burn sessions list` shows the total tokens used by each session in the selected time window.
 - Summaries and session totals count reasoning tokens once when the harness includes them in output.

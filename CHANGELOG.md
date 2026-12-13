@@ -28,6 +28,13 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Fixed
 
+- A failed legacy ledger import preserves the existing SQLite rows and ingest position. Replaying the same file keeps a single copy of each imported stamp.
+- Message ranges on stamps stay within the matching session. Missing or ambiguous bounds no longer tag unrelated turns.
+- Sessions with matching timestamps and token counts retain their own turns. The next ingest checks older ledgers for requests with missing turns and recovers them when the source is still available.
+- Codex context pricing uses the size of each request. When a task has several requests and their individual counts cannot be reconciled, Burn uses the base rate for the task.
+- Project-filtered hotspots read Claude settings from the matching checkout. A project key covering multiple checkouts skips the static settings check.
+- Node summaries expose unpriced usage and stop reasons. CommonJS includes `priceUsage()` and `writeStamp()`. Both Node entry points validate the comparison sample threshold.
+- Both MCP servers reject malformed session and fingerprint filters before choosing a default scope.
 - Node summary reports honor `mode.byProvider` and `mode.sessionId` with the documented camelCase spelling.
 - Summary and session totals count reasoning once when it is part of output. Grouped summaries expose both requests and turn records.
 - Explicit OpenRouter, Together, Replicate and Groq routes keep their provider attribution and can fall back to the underlying model rate.
@@ -74,7 +81,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 - Unpriced sessions: hotspot attribution and instruction-overhead riding turns still count tokens, and finding text says the dollar cost is unknown instead of `$0.0000`.
 - `burn hotspots --findings` and `burn analyze` add a `cache-expiry` finding: turns that resumed after the prompt cache's 5-minute or 1-hour TTL lapsed and re-wrote the full context, priced as the extra cost over warm cache reads, with advice keyed to whether the user was idle or a tool ran past the TTL. Under `--since`, a resume at the window start is measured against the session's earlier turns.
 - CI enforces a code-quality gate (rust-oleum): complexity, file size, coverage, CRAP, dead/redundant code, and surviving mutants in PR diffs, against a shrinking grandfathered baseline in `rust-oleum.toml`.
-- CI uses rust-oleum 0.4 to track safety, API shape, lint suppressions, and seven Clippy lint groups. The line coverage floor rises from 86.1% to 91.5%.
+- CI uses rust-oleum 0.4 to track safety, API shape, lint suppressions, and seven Clippy lint groups. The line coverage floor rises from 86.1% to 91.7%.
 - Timestamps everywhere (ingest, `--since`, quality outcomes, pending stamps) go through one strict ISO-8601 parser: `±HH:MM` offsets are applied rather than ignored, and out-of-range components, leap seconds, or trailing text are rejected.
 
 ## [4.1.0] - 2026-09-20

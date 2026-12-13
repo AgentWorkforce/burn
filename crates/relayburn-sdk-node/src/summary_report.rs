@@ -1,14 +1,54 @@
 //! SDK-owned summary report contract: capability handshake plus the
 //! versioned summary report and time-series envelopes.
 
-use napi::Error as NapiError;
+use napi::{bindgen_prelude::BigInt, Error as NapiError};
 use napi_derive::napi;
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
 
 use relayburn_sdk as sdk;
 
-use crate::{invalid_arg, sdk_err, BigIntPromoting, BurnError, SDK_ERROR_CODE};
+use crate::{invalid_arg, sdk_err, u64_to_bigint, BigIntPromoting, BurnError, SDK_ERROR_CODE};
+
+/// Assistant turn outcomes in a compact summary.
+#[derive(Debug)]
+#[napi(object)]
+pub struct StopReasonCounts {
+    /// Completed turns.
+    pub end_turn: BigInt,
+    /// Turns that reached the output token limit.
+    pub max_tokens: BigInt,
+    /// Paused turns.
+    pub pause_turn: BigInt,
+    /// Turns stopped by a configured sequence.
+    pub stop_sequence: BigInt,
+    /// Turns requesting a tool call.
+    pub tool_use: BigInt,
+    /// Turns ending in a refusal.
+    pub refusal: BigInt,
+    /// Turns aborted by the harness.
+    pub aborted: BigInt,
+    /// Turns with an unrecognized stop reason.
+    pub silent: BigInt,
+    /// Turns without a recorded stop reason.
+    pub none: BigInt,
+}
+
+impl From<sdk::StopReasonCounts> for StopReasonCounts {
+    fn from(counts: sdk::StopReasonCounts) -> Self {
+        Self {
+            end_turn: u64_to_bigint(counts.end_turn),
+            max_tokens: u64_to_bigint(counts.max_tokens),
+            pause_turn: u64_to_bigint(counts.pause_turn),
+            stop_sequence: u64_to_bigint(counts.stop_sequence),
+            tool_use: u64_to_bigint(counts.tool_use),
+            refusal: u64_to_bigint(counts.refusal),
+            aborted: u64_to_bigint(counts.aborted),
+            silent: u64_to_bigint(counts.silent),
+            none: u64_to_bigint(counts.none),
+        }
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]

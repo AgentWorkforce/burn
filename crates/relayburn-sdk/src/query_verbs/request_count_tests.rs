@@ -810,3 +810,186 @@ fn idle_codex_rows_do_not_hide_the_price_of_actual_requests() {
         assert_eq!(report.cost_per_request, Some(report.total_cost.total));
     }
 }
+
+fn tiered_task(count: u64, usage: Usage) -> TurnRecord {
+    let mut task = turn(SourceKind::Codex, CODEX, "task", "gpt-5.4", Some(count));
+    task.usage = usage;
+    task.reasoning = Some(crate::ReasoningConfig {
+        effort: Some("high".into()),
+        summary: None,
+    });
+    task
+}
+
+fn request(task: &TurnRecord, id: &str, usage: Usage) -> crate::Inference {
+    let mut row =
+        crate::build_inferences(std::slice::from_ref(task), &Default::default()).remove(0);
+    row.request_id = id.to_owned();
+    row.usage = usage;
+    // Requests can end outside the reporting window of their parent task.
+    row.start_ts = "2026-04-23T01:01:00Z".into();
+    row
+}
+
+fn reopened(task: &TurnRecord, requests: &[crate::Inference]) -> (TempDir, LedgerHandle) {
+    let dir = tempfile::tempdir().unwrap();
+    let options = || LedgerOpenOptions::with_home(dir.path());
+    let mut handle = Ledger::open(options()).unwrap();
+    handle
+        .raw_mut()
+        .append_turns(std::slice::from_ref(task))
+        .unwrap();
+    handle.raw_mut().append_inferences(requests).unwrap();
+    drop(handle);
+    let handle = Ledger::open(options()).unwrap();
+    (dir, handle)
+}
+
+#[test]
+fn codex_tiers_charge_four_short_requests_at_base_rates() {
+    let task = tiered_task(
+        4,
+        Usage {
+            input: 400_000,
+            ..Default::default()
+        },
+    );
+    let rows = ["a", "b", "c", "d"].map(|id| {
+        request(
+            &task,
+            id,
+            Usage {
+                input: 100_000,
+                ..Default::default()
+            },
+        )
+    });
+    let (_dir, handle) = reopened(&task, &rows);
+    let summary = handle.summary(Default::default()).unwrap();
+    assert_eq!((summary.turn_count, summary.total_cost), (4, 1.0));
+    let cost = handle
+        .session_cost(SessionCostOptions {
+            session: Some(CODEX.into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(cost.total_usd, 1.0);
+    let sessions = handle.sessions_list(Default::default()).unwrap();
+    assert_eq!(sessions.sessions[0].total_cost_usd, 1.0);
+    let report = handle.hotspots(Default::default()).unwrap();
+    let HotspotsResult::Attribution(report) = report else {
+        panic!("expected attribution")
+    };
+    assert_eq!(report.grand_total, 1.0);
+}
+
+#[test]
+fn codex_tiers_price_cached_input_and_reasoning_at_each_requests_rate() {
+    let usage = |input, output, reasoning| Usage {
+        input,
+        cache_read: input,
+        output,
+        reasoning,
+        ..Default::default()
+    };
+    let task = tiered_task(2, usage(250_000, 3_000, 500));
+    let rows = [
+        request(&task, "a", usage(100_000, 1_000, 100)),
+        request(&task, "b", usage(150_000, 2_000, 400)),
+    ];
+    let (_dir, handle) = reopened(&task, &rows);
+    // 200k context costs $0.29 and 300k context costs $0.87.
+    for per in [CountUnit::Request, CountUnit::Turn] {
+        let opts = || SummaryReportOptions {
+            per,
+            since: Some("2026-04-23T00:00:00Z".into()),
+            until: Some("2026-04-23T00:00:30Z".into()),
+            ..Default::default()
+        };
+        let report = grouped(&handle, opts());
+        assert!((report.total_cost.input - 1.0).abs() < 1e-9);
+        assert!((report.total_cost.cache_read - 0.1).abs() < 1e-9);
+        assert!((report.total_cost.output - 0.06).abs() < 1e-9);
+        assert_eq!(report.total_cost.reasoning, 0.0);
+        assert!((report.reasoning_efforts[0].reasoning_cost_usd.unwrap() - 0.0105).abs() < 1e-9);
+        let series = handle.summary_timeseries(opts(), 60).unwrap();
+        assert!((series.buckets[0].total_cost.total - 1.16).abs() < 1e-9);
+        let cmp = handle
+            .compare(CompareOptions {
+                models: vec!["gpt-5.4".into(), "gpt-5".into()],
+                per,
+                ..Default::default()
+            })
+            .unwrap();
+        assert!((cmp.totals["gpt-5.4"].total_cost - 1.16).abs() < 1e-9);
+    }
+}
+
+#[test]
+fn codex_tiers_skip_session_totals_and_reject_foreign_request_rows() {
+    use crate::reader::{Coverage, Fidelity, UsageGranularity};
+    let input = |input| Usage {
+        input,
+        ..Default::default()
+    };
+    let mut pricing = load_builtin_pricing();
+    let mut task = tiered_task(2, input(400_000));
+    task.fidelity = Some(Fidelity::new(
+        UsageGranularity::PerSessionAggregate,
+        Coverage::EMPTY,
+    ));
+    assert!(!pricing.needs_requests(&task));
+    task.fidelity = Some(Fidelity::new(UsageGranularity::PerTurn, Coverage::EMPTY));
+    assert!(pricing.needs_requests(&task));
+    let large = request(&task, "a", input(300_000));
+    let small = request(&task, "b", input(100_000));
+    let mut other_source = small.clone();
+    other_source.source = SourceKind::ClaudeCode;
+    let mut other_session = small.clone();
+    other_session.session_id.push_str("-other");
+    let mut other_task = small.clone();
+    other_task.turn_id.push_str("-other");
+    for foreign in [other_source, other_session, other_task] {
+        pricing.price_task(&task, [&large, &foreign]);
+        assert_eq!(pricing.codex_bill(&task).unwrap().cost.total, 1.0);
+    }
+    pricing.price_task(&task, [&large, &small]);
+    assert_eq!(pricing.codex_bill(&task).unwrap().cost.total, 1.75);
+}
+
+#[test]
+fn codex_tiers_require_correlated_request_evidence_for_a_multi_request_task() {
+    let input = |input| Usage {
+        input,
+        ..Default::default()
+    };
+    let task = tiered_task(2, input(400_000));
+    let large = request(&task, "a", input(300_000));
+    let small = request(&task, "b", input(100_000));
+    let mut wrong_model = small.clone();
+    wrong_model.model = "gpt-5".into();
+    let mut wrong_session = small.clone();
+    wrong_session.session_id = "unrelated".into();
+    for rows in [
+        vec![],
+        vec![request(&task, "a", input(400_000))],
+        vec![large.clone(), request(&task, "b", input(90_000))],
+        vec![large.clone(), request(&task, "b", input(110_000))],
+        vec![large.clone(), wrong_model],
+        vec![large.clone(), wrong_session],
+    ] {
+        let (_dir, handle) = reopened(&task, &rows);
+        let report = grouped(
+            &handle,
+            SummaryReportOptions {
+                per: CountUnit::Turn,
+                ..Default::default()
+            },
+        );
+        assert_eq!(report.total_cost.total, 1.0);
+    }
+    let (_dir, handle) = reopened(&task, &[large, small]);
+    assert_eq!(handle.summary(Default::default()).unwrap().total_cost, 1.75);
+    let (_dir, handle) = reopened(&tiered_task(1, input(400_000)), &[]);
+    assert_eq!(handle.summary(Default::default()).unwrap().total_cost, 2.0);
+}

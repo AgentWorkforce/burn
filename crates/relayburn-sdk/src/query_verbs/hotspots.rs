@@ -218,7 +218,7 @@ impl LedgerHandle {
                 filter.contains(&provider.to_ascii_lowercase())
             });
         }
-        let pricing = load_pricing_for_ledger(self);
+        let pricing = pricing_for_turns(self, &turns)?;
         if opts.group_by == Some(HotspotsGroupBy::Project) {
             let mut charges = if opts.patterns.as_ref().is_none_or(Vec::is_empty) {
                 projects::shared_session_charges(self, &turns, &q, &pricing)?
@@ -270,7 +270,8 @@ impl LedgerHandle {
         let patterns = opts.patterns.clone();
         let (mut user_turns, mut tool_result_events) =
             slice_side_records(self, turns, q.since.as_deref())?;
-        if group_by == Some(HotspotsGroupBy::Project) || q.project.is_some() {
+        let project_scoped = group_by == Some(HotspotsGroupBy::Project) || q.project.is_some();
+        if project_scoped {
             compute::retain_project_records(turns, &mut user_turns, &mut tool_result_events);
         }
         let side = HotspotSideRecords {
@@ -297,7 +298,7 @@ impl LedgerHandle {
         let settings =
             if !wanted.contains("tool-output-bloat") || !uses_claude_settings(turns, opts) {
                 Vec::new()
-            } else if group_by == Some(HotspotsGroupBy::Project) {
+            } else if project_scoped {
                 project_settings(turns)
             } else {
                 claude_settings(

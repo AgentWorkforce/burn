@@ -18,7 +18,7 @@ use crate::reader::{
 
 use crate::ledger::error::Result;
 use crate::ledger::query::Query;
-use crate::ledger::stamp::{stamp_matches, Enrichment, Stamp, StampSelector};
+use crate::ledger::stamp::{Enrichment, ResolvedStamp, Stamp, StampSelector};
 
 /// A turn with stamp enrichment folded in. Enrichment is a flat
 /// string→string map; entries from later stamps win.
@@ -30,7 +30,7 @@ pub struct EnrichedTurn {
 }
 
 pub(crate) fn query_turns(conn: &Connection, q: &Query) -> Result<Vec<EnrichedTurn>> {
-    let stamps = collect_stamps(conn)?;
+    let stamps = ResolvedStamp::prepare(conn, collect_stamps(conn)?)?;
     let (sql, bound) = build_select_sql(
         "turns",
         q,
@@ -44,16 +44,16 @@ pub(crate) fn query_turns(conn: &Connection, q: &Query) -> Result<Vec<EnrichedTu
     let mut stmt = conn.prepare_cached(&sql)?;
     let rows = stmt
         .query_map(params_from_iter(bound.iter()), |row| {
-            row.get::<_, String>(0)
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     let mut out = Vec::new();
-    for json in rows {
+    for (json, rowid) in rows {
         let turn: TurnRecord = match serde_json::from_str(&json) {
             Ok(t) => t,
             Err(_) => continue,
         };
-        let enrichment = fold_stamps(&turn, &stamps);
+        let enrichment = fold_stamps(&turn, rowid, &stamps);
         if !enrichment_filter_passes(&enrichment, q) {
             continue;
         }
@@ -78,7 +78,7 @@ pub(crate) fn query_turns_in_sessions(
         return Ok(vec![]);
     }
 
-    let stamps = collect_stamps(conn)?;
+    let stamps = ResolvedStamp::prepare(conn, collect_stamps(conn)?)?;
 
     // Build the base WHERE clause without a session_id filter.
     let base_query = Query {
@@ -119,16 +119,16 @@ pub(crate) fn query_turns_in_sessions(
         let mut stmt = conn.prepare_cached(&sql)?;
         let rows = stmt
             .query_map(params_from_iter(bound.iter()), |row| {
-                row.get::<_, String>(0)
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
-        for json in rows {
+        for (json, rowid) in rows {
             let turn: TurnRecord = match serde_json::from_str(&json) {
                 Ok(t) => t,
                 Err(_) => continue,
             };
-            let enrichment = fold_stamps(&turn, &stamps);
+            let enrichment = fold_stamps(&turn, rowid, &stamps);
             if !enrichment_filter_passes(&enrichment, base) {
                 continue;
             }
@@ -401,7 +401,7 @@ fn build_select_sql(table: &str, q: &Query, shape: TableFilters) -> (String, Vec
     } else {
         std::borrow::Cow::Borrowed(table)
     };
-    let mut sql = format!("SELECT record_json FROM {from}");
+    let mut sql = format!("SELECT record_json, rowid FROM {from}");
     let mut clauses: Vec<&'static str> = Vec::new();
     let mut bound: Vec<String> = Vec::new();
 
@@ -508,13 +508,13 @@ fn collect_stamps(conn: &Connection) -> Result<Vec<Stamp>> {
     Ok(out)
 }
 
-fn fold_stamps(turn: &TurnRecord, stamps: &[Stamp]) -> Enrichment {
+fn fold_stamps(turn: &TurnRecord, rowid: i64, stamps: &[ResolvedStamp]) -> Enrichment {
     let mut out = Enrichment::new();
     for s in stamps {
-        if !stamp_matches(s, turn) {
+        if !s.matches(turn, rowid) {
             continue;
         }
-        for (k, v) in s.enrichment.iter() {
+        for (k, v) in &s.stamp.enrichment {
             out.insert(k.clone(), v.clone());
         }
     }

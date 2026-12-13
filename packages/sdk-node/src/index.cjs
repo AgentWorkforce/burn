@@ -1,18 +1,14 @@
-// CommonJS variant of the umbrella facade. Required for tools that resolve
-// `require('@relayburn/sdk')` through CJS — the ESM `src/index.js` is the
-// canonical entry point, but Node falls back to this when a consumer's
-// package is `"type": "commonjs"` and the `exports.require` map is honored.
-//
-// Mirrors the ESM facade verb-for-verb. The sync binding verbs are wrapped
-// in `async` so callers see `Promise<T>` (matching the Node facade contract);
-// see `src/index.js` for the rationale.
+// Shared Node facade. index.js re-exports the same functions for ESM so
+// both entrypoints validate inputs and convert native counters identically.
+// Wrap synchronous verbs in async functions to preserve the SDK's Promise
+// contract and the native error codes on rejected calls.
 
 'use strict';
 
 const binding = require('./binding.cjs');
 
-// See `src/index.js` for the rationale: napi-rs serializes Rust `u64` /
-// `i64` as JS `BigInt`. We downcast safe-range BigInts to match common
+// napi-rs serializes Rust `u64` / `i64` as JS `BigInt`.
+// We downcast safe-range BigInts to match common
 // JavaScript caller expectations while keeping larger values precise.
 const MIN_SAFE = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE = BigInt(Number.MAX_SAFE_INTEGER);
@@ -83,6 +79,18 @@ function computeCompareExcluded(summary, minimum) {
   return out;
 }
 
+async function compare(opts) {
+  // N-API's u32 conversion would silently truncate fractions and wrap overflow.
+  const minSample = opts?.minSample;
+  if (
+    minSample !== undefined &&
+    (!Number.isSafeInteger(minSample) || minSample < 0 || minSample > 0xffff_ffff)
+  ) {
+    throw new RangeError('compare minSample must be a 32-bit unsigned integer');
+  }
+  return coerceBigInts(await binding.compare(opts));
+}
+
 function normalizeHotspotsOptions(opts) {
   if (
     !opts ||
@@ -109,6 +117,7 @@ module.exports = {
   ledgerFreshness: async (opts) => binding.ledgerFreshness(opts),
   sessionCost: async (opts) => coerceBigInts(await binding.sessionCost(opts)),
   measureSession: async (opts) => coerceBigInts(await binding.measureSession(opts)),
+  priceUsage: async (opts) => coerceBigInts(binding.priceUsage(opts)),
   analyzeSession: async (opts) => coerceBigInts(await binding.analyzeSession(opts)),
   fingerprint: async (opts) => coerceBigInts(await binding.fingerprint(opts)),
   turnSpanTree: async (opts) => coerceBigInts(await binding.turnSpanTree(opts)),
@@ -119,8 +128,11 @@ module.exports = {
   overheadTrim: async (opts) => coerceBigInts(await binding.overheadTrim(opts)),
   hotspots: async (opts) =>
     coerceBigInts(await binding.hotspots(normalizeHotspotsOptions(opts))),
-  compare: async (opts) => coerceBigInts(await binding.compare(opts)),
+  compare,
   writePendingStamp: async (opts) => coerceBigInts(await binding.writePendingStamp(opts)),
+  writeStamp: async (opts) => {
+    await binding.writeStamp(opts);
+  },
   computeCompareExcluded,
   search: async (opts) => coerceBigInts(await binding.search(normalizeSearchOptions(opts))),
   exportLedger: async (opts) => coerceBigInts(await binding.exportLedger(opts)),

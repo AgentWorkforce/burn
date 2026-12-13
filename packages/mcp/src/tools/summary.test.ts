@@ -10,6 +10,12 @@ describe('createSummaryTool', () => {
       totalTokens: 12,
       totalCost: 0.5,
       turnCount: 2,
+      unpricedTurns: 1,
+      unpricedModels: ['unknown-model'],
+      stopReasons: {
+        endTurn: 1, maxTokens: 0, pauseTurn: 0, stopSequence: 0, toolUse: 0,
+        refusal: 0, aborted: 1, silent: 0, none: 0,
+      },
       contextEfficiency: {
         contextTokens: 0,
         outputTokens: 0,

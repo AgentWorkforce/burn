@@ -144,7 +144,7 @@ export function startStdioServer(opts: StartStdioServerOptions): RunningServer {
           }
           try {
             const result = await tool.handler(
-              (p.arguments ?? {}) as Record<string, unknown>,
+              (p.arguments === undefined ? {} : p.arguments) as Record<string, unknown>,
             );
             send({
               jsonrpc: '2.0',

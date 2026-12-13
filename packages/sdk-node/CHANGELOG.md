@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+- `summary()` now reports `unpricedTurns`, names any `unpricedModels` and includes all nine stop-reason counts.
+- CommonJS users can call `priceUsage()` and `writeStamp()` through the same SDK implementation as ES module users.
+- `compare()` rejects fractional, negative and out-of-range `minSample` values before conversion to an unsigned 32-bit integer.
+- `sessionCost()` returns `sessionId: null` when no session was supplied.
 - Summary reports honor `mode.byProvider` and `mode.sessionId` with the documented camelCase spelling.
 - Cursor and Grok CLI are supported harnesses for ingestion, stamps and analysis. Context-only Grok data remains unpriced.
 - `summaryReport` and `summaryTimeseries` support project and harness grouping. Grouped reports include request counts, turn records and cost per request. `compare` accepts a counting unit and `hotspots` can group by project.

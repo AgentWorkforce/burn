@@ -2,6 +2,7 @@ import { ledgerFreshness as sdkLedgerFreshness, sessionCost as sdkSessionCost } 
 import type { LedgerFreshness, SessionCostResult as SdkSessionCostResult } from '@relayburn/sdk';
 
 import type { ToolDefinition } from '../types.js';
+import { optionalString, validateObjectInput } from './input.js';
 
 export interface SessionCostInput {
   sessionId?: string;
@@ -41,8 +42,8 @@ export function createSessionCostTool(deps: SessionCostDeps): ToolDefinition {
       additionalProperties: false,
     },
     handler: async (raw) => {
-      const input = raw as SessionCostInput;
-      const sessionId = input.sessionId ?? deps.defaultSessionId;
+      validateObjectInput(raw, 'sessionCost', ['sessionId']);
+      const sessionId = optionalString(raw, 'sessionId', 'sessionCost') ?? deps.defaultSessionId;
       const opts: { session?: string } = {};
       if (sessionId !== undefined) opts.session = sessionId;
       const [result, ledgerFreshness] = await Promise.all([

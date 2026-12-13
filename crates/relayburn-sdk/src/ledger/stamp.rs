@@ -18,7 +18,7 @@ use thiserror::Error;
 
 use crate::reader::TurnRecord;
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -40,7 +40,7 @@ impl MessageRange {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StampSelector {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -63,7 +63,7 @@ pub type Enrichment = BTreeMap<String, String>;
 
 /// A selector + enrichment payload. `ts` is the wall-clock timestamp the
 /// caller observed; `written_at` is set by the writer at append time.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Stamp {
     pub ts: String,
@@ -97,12 +97,101 @@ impl Stamp {
     }
 }
 
-/// True iff `stamp` should fold its enrichment onto `turn`.
+/// A message-id bound is an opaque pointer into a single source/session.
+/// Resolve it against the complete ledger, before session, project and time
+/// filters. Order is the ledger's normal insertion order, including ts ties.
+struct MessageSpan {
+    source: String,
+    session: String,
+    rows: std::ops::RangeInclusive<i64>,
+}
+
+impl MessageSpan {
+    fn resolve(
+        conn: &rusqlite::Connection,
+        session: Option<&str>,
+        from: Option<&str>,
+        to: Option<&str>,
+    ) -> rusqlite::Result<Option<Self>> {
+        // For one-sided ranges, look up the single endpoint on both sides.
+        // Both IDs must identify exactly one common session, even when the
+        // caller didn't supply a session filter. Never guess when ambiguous.
+        let mut stmt = conn.prepare_cached(
+            "SELECT a.source, a.session_id, a.rowid, b.rowid
+             FROM turns a JOIN turns b USING (source, session_id)
+             WHERE a.message_id = ?1 AND b.message_id = ?2
+               AND (?3 IS NULL OR a.session_id = ?3)
+             LIMIT 2",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![from.or(to), to.or(from), session])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        let first = if from.is_some() {
+            row.get(2)?
+        } else {
+            i64::MIN
+        };
+        let last = if to.is_some() { row.get(3)? } else { i64::MAX };
+        let span = Self {
+            source: row.get(0)?,
+            session: row.get(1)?,
+            rows: first..=last,
+        };
+        Ok(rows.next()?.is_none().then_some(span))
+    }
+}
+
+pub(super) struct ResolvedStamp {
+    pub(super) stamp: Stamp,
+    span: Option<MessageSpan>,
+}
+
+impl ResolvedStamp {
+    pub(super) fn prepare(
+        conn: &rusqlite::Connection,
+        stamps: Vec<Stamp>,
+    ) -> rusqlite::Result<Vec<Self>> {
+        let mut out = Vec::with_capacity(stamps.len());
+        for stamp in stamps {
+            let selector = &stamp.selector;
+            let range = selector.range.as_ref();
+            let from = range.and_then(|r| r.from_message_id.as_deref());
+            let to = range.and_then(|r| r.to_message_id.as_deref());
+            let span = if from.is_some() || to.is_some() {
+                let Some(span) =
+                    MessageSpan::resolve(conn, selector.session_id.as_deref(), from, to)?
+                else {
+                    continue;
+                };
+                Some(span)
+            } else {
+                None
+            };
+            out.push(Self { stamp, span });
+        }
+        Ok(out)
+    }
+
+    pub(super) fn matches(&self, turn: &TurnRecord, rowid: i64) -> bool {
+        if let Some(span) = &self.span {
+            if span.source != turn.source.wire_str()
+                || span.session != turn.session_id
+                || !span.rows.contains(&rowid)
+            {
+                return false;
+            }
+        }
+        matches_fields(&self.stamp, turn)
+    }
+}
+
+/// Check the remaining selector constraints after resolving message bounds.
 ///
 /// Mirrors the TS `stampMatches` so cross-tree readers fold stamps
 /// identically. Range bounds are inclusive on `ts` (string compare —
 /// works because all our timestamps are ISO-8601 with fixed width).
-pub fn stamp_matches(stamp: &Stamp, turn: &TurnRecord) -> bool {
+fn matches_fields(stamp: &Stamp, turn: &TurnRecord) -> bool {
     let s = &stamp.selector;
     if let Some(ref sid) = s.session_id {
         if sid != &turn.session_id {
@@ -130,11 +219,14 @@ pub fn stamp_matches(stamp: &Stamp, turn: &TurnRecord) -> bool {
 }
 
 #[cfg(test)]
+mod range_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::reader::{SourceKind, Usage};
 
-    fn make_turn(session: &str, message: &str, ts: &str) -> TurnRecord {
+    pub(super) fn make_turn(session: &str, message: &str, ts: &str) -> TurnRecord {
         TurnRecord {
             v: 1,
             source: SourceKind::ClaudeCode,
@@ -182,11 +274,11 @@ mod tests {
             Enrichment::new(),
         )
         .unwrap();
-        assert!(stamp_matches(
+        assert!(matches_fields(
             &s,
             &make_turn("a", "m1", "2025-01-01T00:00:00Z")
         ));
-        assert!(!stamp_matches(
+        assert!(!matches_fields(
             &s,
             &make_turn("b", "m1", "2025-01-01T00:00:00Z")
         ));
@@ -208,19 +300,19 @@ mod tests {
             Enrichment::new(),
         )
         .unwrap();
-        assert!(stamp_matches(
+        assert!(matches_fields(
             &s,
             &make_turn("a", "m", "2025-01-01T00:00:00Z")
         ));
-        assert!(stamp_matches(
+        assert!(matches_fields(
             &s,
             &make_turn("a", "m", "2025-01-02T00:00:00Z")
         ));
-        assert!(!stamp_matches(
+        assert!(!matches_fields(
             &s,
             &make_turn("a", "m", "2024-12-31T23:59:59Z")
         ));
-        assert!(!stamp_matches(
+        assert!(!matches_fields(
             &s,
             &make_turn("a", "m", "2025-01-02T00:00:01Z")
         ));

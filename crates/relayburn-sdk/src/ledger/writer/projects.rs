@@ -1,6 +1,6 @@
 //! Reconcile project attribution independently of usage and request accounting.
 
-use super::{params, touch_last_write, Result, TurnRecord, WriteOrigin};
+use super::{params, touch_last_write, Result, TurnRecord};
 use crate::ledger::Ledger;
 
 impl Ledger {
@@ -40,7 +40,7 @@ impl Ledger {
             }
         }
         if changed > 0 {
-            touch_last_write(&tx, WriteOrigin::Live)?;
+            touch_last_write(&tx)?;
         }
         tx.commit()?;
         Ok(())

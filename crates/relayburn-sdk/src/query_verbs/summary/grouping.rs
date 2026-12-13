@@ -2,6 +2,16 @@
 
 use super::*;
 
+/// Resolve task bills once, before grouping or projecting the count unit.
+pub(super) fn priced_turns(
+    handle: &LedgerHandle,
+    enriched: &[EnrichedTurn],
+) -> Result<(Vec<TurnRecord>, PricingTable)> {
+    let turns = summary_turns_from_enriched(enriched);
+    let pricing = pricing_for_turns(handle, &turns)?;
+    Ok((turns, pricing))
+}
+
 /// Count one Codex task per turn, or its individual model calls (default).
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]

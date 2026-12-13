@@ -54,6 +54,11 @@ describe('end-to-end: read tool catalog over stdio', () => {
       totalTokens: 100,
       totalCost: 3,
       turnCount: 1,
+      unpricedTurns: 0,
+      stopReasons: {
+        endTurn: 1, maxTokens: 0, pauseTurn: 0, stopSequence: 0, toolUse: 0,
+        refusal: 0, aborted: 0, silent: 0, none: 0,
+      },
       contextEfficiency: {
         contextTokens: 0,
         outputTokens: 0,
@@ -190,6 +195,8 @@ describe('end-to-end: read tool catalog over stdio', () => {
     const output = new PassThrough();
     const responses = collectResponses(output);
     const tools = [
+      createSessionCostTool({ defaultSessionId: 'default-session' }),
+      createFingerprintTool(),
       createSummaryTool({ defaultSessionId: undefined }),
       createHotspotsTool({ defaultSessionId: undefined }),
       createOverheadTrimTool(),
@@ -197,10 +204,17 @@ describe('end-to-end: read tool catalog over stdio', () => {
     ];
     const server = startStdioServer({ name: '@relayburn/mcp', version: '0.0.1', tools, input, output });
     const invalid = [
-      [10, 'burn__hotspots', { groupBy: 'bogus' }],
-      [11, 'burn__overheadTrim', { top: -1 }],
-      [12, 'burn__compare', { models: ['only-one'] }],
-      [13, 'burn__summary', { unknown: true }],
+      [10, 'burn__hotspots', { groupBy: 'bogus' }, /groupBy/],
+      [11, 'burn__overheadTrim', { top: -1 }, /top/],
+      [12, 'burn__compare', { models: ['only-one'] }, /models/],
+      [13, 'burn__summary', { unknown: true }, /unknown property/],
+      [14, 'burn__sessionCost', { session: 'other-session' }, /unknown property session/],
+      [15, 'burn__sessionCost', { sessionId: 123 }, /sessionId must be a string/],
+      [16, 'burn__sessionCost', null, /input must be an object/],
+      [17, 'burn__fingerprint', { session: 'other-session' }, /unknown property session/],
+      [18, 'burn__fingerprint', { sessionId: null }, /sessionId must be a string/],
+      [19, 'burn__fingerprint', { project: false }, /project must be a string/],
+      [20, 'burn__fingerprint', [], /input must be an object/],
     ] as const;
     for (const [id, name, args] of invalid) {
       send(input, { jsonrpc: '2.0', id, method: 'tools/call', params: { name, arguments: args } });
@@ -211,10 +225,10 @@ describe('end-to-end: read tool catalog over stdio', () => {
     output.end();
 
     const all = await responses;
-    for (const [id] of invalid) {
+    for (const [id, , , message] of invalid) {
       const result = all.find((r) => r.id === id)?.result;
       assert.equal(result?.isError, true, `invalid call ${id} returned an MCP tool error`);
-      assert.ok(result?.content?.[0]?.text);
+      assert.match(result?.content?.[0]?.text ?? '', message);
       assert.equal(result?.structuredContent, undefined);
     }
   });

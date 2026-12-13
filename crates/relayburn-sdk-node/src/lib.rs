@@ -119,8 +119,8 @@ mod bigint_promoting;
 pub mod price;
 pub mod session;
 pub mod summary_report;
-
 pub(crate) use bigint_promoting::BigIntPromoting;
+pub use summary_report::StopReasonCounts;
 
 // ---------------------------------------------------------------------------
 // Error mapping
@@ -506,7 +506,7 @@ fn is_leap_year(year: i64) -> bool {
 // ---------------------------------------------------------------------------
 // summary
 // ---------------------------------------------------------------------------
-
+#[derive(Debug, Default)]
 #[napi(object)]
 pub struct SummaryOptions {
     pub session: Option<String>,
@@ -589,6 +589,12 @@ pub struct Summary {
     pub by_model: Vec<SummaryModelRow>,
     pub by_tag: Option<Vec<SummaryTagRow>>,
     pub replacement_savings: Option<ReplacementSavingsSummary>,
+    /// How each assistant turn ended, including turns with no recorded reason.
+    pub stop_reasons: StopReasonCounts,
+    /// Turn count excluded from the priced total.
+    pub unpriced_turns: BigInt,
+    /// Models with no known price, omitted when all turns were priced.
+    pub unpriced_models: Option<Vec<String>>,
 }
 
 impl From<sdk::Summary> for Summary {
@@ -629,27 +635,21 @@ impl From<sdk::Summary> for Summary {
                     .collect()
             }),
             replacement_savings: s.replacement_savings.map(ReplacementSavingsSummary::from),
+            stop_reasons: s.stop_reasons.into(),
+            unpriced_turns: u64_to_bigint(s.unpriced_turns),
+            unpriced_models: (!s.unpriced_models.is_empty()).then_some(s.unpriced_models),
         }
     }
 }
 
 #[napi]
 pub fn summary(opts: Option<SummaryOptions>) -> Result<Summary, BurnError> {
-    let opts = opts.unwrap_or(SummaryOptions {
-        session: None,
-        project: None,
-        since: None,
-        tags: None,
-        group_by_tag: None,
-        ledger_home: None,
-    });
+    let opts = opts.unwrap_or_default();
     let raw = sdk::SummaryOptions {
         session: opts.session,
         project: opts.project,
         since: opts.since,
-        tags: opts
-            .tags
-            .map(|tags| tags.into_iter().collect::<BTreeMap<_, _>>()),
+        tags: opts.tags.map(|tags| tags.into_iter().collect()),
         group_by_tag: opts.group_by_tag,
         ledger_home: maybe_path(opts.ledger_home),
     };
@@ -669,7 +669,7 @@ pub struct SessionCostOptions {
 
 #[napi(object)]
 pub struct SessionCostResult {
-    pub session_id: Option<String>,
+    pub session_id: Either<String, Null>,
     /// Total cost in USD, rounded to 6 decimal places. Surfaced as
     /// `totalUSD` (screaming USD) to match the Node facade contract —
     /// napi-rs would otherwise camelCase it to
@@ -685,7 +685,7 @@ pub struct SessionCostResult {
 impl From<sdk::SessionCostResult> for SessionCostResult {
     fn from(r: sdk::SessionCostResult) -> Self {
         SessionCostResult {
-            session_id: r.session_id,
+            session_id: r.session_id.map_or(Either::B(Null), Either::A),
             total_usd: r.total_usd,
             total_tokens: u64_to_bigint(r.total_tokens),
             turn_count: u64_to_bigint(r.turn_count),

@@ -4,11 +4,10 @@
 //!
 //! All inserts use `INSERT OR IGNORE` against the table's primary key —
 //! re-ingesting the same upstream bytes is a no-op (layer-1 dedup). For
-//! turns we additionally consult the `content_fingerprint` index before
-//! inserting so a re-emitted-under-a-new-messageId turn collapses
-//! against the layer-2 fingerprint as well.
+//! turns we additionally check for renamed messages in the same session
+//! using the `content_fingerprint` index.
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use crate::reader::{
     CompactionEvent, ContentRecord, Inference, SessionRelationshipRecord, ToolResultEventRecord,
@@ -44,17 +43,27 @@ fn now_lex_token() -> String {
     format!("ts:{:020}.{:09}", secs, nanos_part)
 }
 
-/// Historical bootstrap must not turn a read into new activity.
-#[derive(Clone, Copy)]
-pub(crate) enum WriteOrigin {
-    Live,
-    Replay,
+/// Live writes get an immediate transaction and advance freshness only
+/// when derived data changes. Bootstrap calls the same insert functions
+/// inside its own transaction and seeds freshness from event time.
+pub(super) fn live<T>(
+    conn: &mut Connection,
+    records: &[T],
+    insert: fn(&Transaction<'_>, &[T]) -> Result<usize>,
+) -> Result<usize> {
+    if records.is_empty() {
+        return Ok(0);
+    }
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let appended = insert(&tx, records)?;
+    if appended > 0 {
+        touch_last_write(&tx)?;
+    }
+    tx.commit()?;
+    Ok(appended)
 }
 
-fn touch_last_write(tx: &rusqlite::Transaction<'_>, origin: WriteOrigin) -> Result<()> {
-    if matches!(origin, WriteOrigin::Replay) {
-        return Ok(());
-    }
+fn touch_last_write(tx: &Transaction<'_>) -> Result<()> {
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -66,19 +75,36 @@ fn touch_last_write(tx: &rusqlite::Transaction<'_>, origin: WriteOrigin) -> Resu
     Ok(())
 }
 
-pub(crate) fn append_turns(
-    conn: &mut Connection,
-    turns: &[TurnRecord],
-    origin: WriteOrigin,
-) -> Result<usize> {
+fn renamed_turn(
+    lookup: &mut rusqlite::Statement<'_>,
+    fingerprint: &str,
+    turn: &TurnRecord,
+) -> Result<bool> {
+    let mut rows = lookup.query(params![
+        fingerprint,
+        turn.source.wire_str(),
+        turn.session_id,
+        turn.message_id
+    ])?;
+    while let Some(row) = rows.next()? {
+        let held = serde_json::from_str(&row.get::<_, String>(0)?)?;
+        if super::fingerprint::same_turn(&held, turn) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(crate) fn append_turns(tx: &Transaction<'_>, turns: &[TurnRecord]) -> Result<usize> {
     if turns.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut appended = 0usize;
     {
-        let mut content_lookup =
-            tx.prepare("SELECT 1 FROM turns WHERE content_fingerprint = ? LIMIT 1")?;
+        let mut content_lookup = tx.prepare(
+            "SELECT record_json FROM turns INDEXED BY idx_turns_content_fingerprint
+             WHERE content_fingerprint = ? AND source = ? AND session_id = ? AND message_id <> ?",
+        )?;
         let mut insert = tx.prepare(
             "INSERT OR IGNORE INTO turns
                  (source, session_id, message_id, ts, project, project_key,
@@ -88,10 +114,7 @@ pub(crate) fn append_turns(
         )?;
         for t in turns {
             let fingerprint = turn_content_fingerprint(t);
-            let already: Option<i64> = content_lookup
-                .query_row(params![&fingerprint], |r| r.get(0))
-                .optional()?;
-            if already.is_some() {
+            if renamed_turn(&mut content_lookup, &fingerprint, t)? {
                 continue;
             }
             let json = serde_json::to_string(t)?;
@@ -124,10 +147,6 @@ pub(crate) fn append_turns(
             }
         }
     }
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
     Ok(appended)
 }
 
@@ -187,7 +206,7 @@ pub(crate) fn rewrite_turns(
         .collect();
     upsert_inferences(&tx, &replacements)?;
     if !rewritten.is_empty() {
-        touch_last_write(&tx, WriteOrigin::Live)?;
+        touch_last_write(&tx)?;
     }
     tx.commit()?;
     Ok(rewritten.len())
@@ -240,21 +259,19 @@ pub(crate) fn retire_turns(
         }
     }
     if retired > 0 {
-        touch_last_write(&tx, WriteOrigin::Live)?;
+        touch_last_write(&tx)?;
     }
     tx.commit()?;
     Ok(())
 }
 
 pub(crate) fn append_compactions(
-    conn: &mut Connection,
+    tx: &Transaction<'_>,
     events: &[CompactionEvent],
-    origin: WriteOrigin,
 ) -> Result<usize> {
     if events.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut appended = 0usize;
     {
         let mut insert = tx.prepare(
@@ -272,22 +289,16 @@ pub(crate) fn append_compactions(
             }
         }
     }
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
     Ok(appended)
 }
 
 pub(crate) fn append_relationships(
-    conn: &mut Connection,
+    tx: &Transaction<'_>,
     records: &[SessionRelationshipRecord],
-    origin: WriteOrigin,
 ) -> Result<usize> {
     if records.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut appended = 0usize;
     {
         let mut insert = tx.prepare(
@@ -313,22 +324,16 @@ pub(crate) fn append_relationships(
             }
         }
     }
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
     Ok(appended)
 }
 
 pub(crate) fn append_tool_result_events(
-    conn: &mut Connection,
+    tx: &Transaction<'_>,
     records: &[ToolResultEventRecord],
-    origin: WriteOrigin,
 ) -> Result<usize> {
     if records.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut appended = 0usize;
     {
         let mut insert = tx.prepare(
@@ -357,10 +362,6 @@ pub(crate) fn append_tool_result_events(
             }
         }
     }
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
     Ok(appended)
 }
 
@@ -370,25 +371,10 @@ pub(crate) fn append_tool_result_events(
 /// if the JSONL grew between runs. The composite PK
 /// `(source, session_id, request_id)` is the natural identity. See issue
 /// #434.
-pub(crate) fn append_inferences(
-    conn: &mut Connection,
+pub(super) fn upsert_inferences(
+    tx: &rusqlite::Transaction<'_>,
     records: &[Inference],
-    origin: WriteOrigin,
 ) -> Result<usize> {
-    if records.is_empty() {
-        return Ok(0);
-    }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let appended = upsert_inferences(&tx, records)?;
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
-    Ok(appended)
-}
-
-/// The upsert behind [`append_inferences`], inside `tx`.
-fn upsert_inferences(tx: &rusqlite::Transaction<'_>, records: &[Inference]) -> Result<usize> {
     let mut insert = tx.prepare(
         "INSERT INTO inferences
              (source, session_id, request_id, request_id_source, turn_id,
@@ -429,15 +415,10 @@ fn upsert_inferences(tx: &rusqlite::Transaction<'_>, records: &[Inference]) -> R
     Ok(appended)
 }
 
-pub(crate) fn append_user_turns(
-    conn: &mut Connection,
-    records: &[UserTurnRecord],
-    origin: WriteOrigin,
-) -> Result<usize> {
+pub(crate) fn append_user_turns(tx: &Transaction<'_>, records: &[UserTurnRecord]) -> Result<usize> {
     if records.is_empty() {
         return Ok(0);
     }
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut appended = 0usize;
     {
         let mut insert = tx.prepare(
@@ -461,68 +442,35 @@ pub(crate) fn append_user_turns(
             }
         }
     }
-    if appended > 0 {
-        touch_last_write(&tx, origin)?;
-    }
-    tx.commit()?;
     Ok(appended)
 }
 
-pub(crate) fn append_stamp(
-    conn: &mut Connection,
-    stamp: &Stamp,
-    origin: WriteOrigin,
-) -> Result<()> {
-    let selector_json = serde_json::to_string(&stamp.selector)?;
-    let enrichment_json = serde_json::to_string(&stamp.enrichment)?;
-    // Synthesize a spawn-env relationship row when the stamp carries a
-    // `parentAgentId` enrichment — mirrors the TS adapter so downstream
-    // queries see the relationship even when the source log itself
-    // didn't carry it.
-    let synthesized = synthesize_relationship(stamp);
-
-    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let written_at = now_lex_token();
-    let mut derived_rows_written = false;
-    {
-        tx.prepare(
-            "INSERT INTO stamps (source, session_id, ts, selector_json, enrichment_json, written_at)
-             VALUES (?, ?, ?, ?, ?, ?)",
-        )?
-        .execute(params![
-            "",
-            stamp.selector.session_id,
-            stamp.ts,
-            selector_json,
-            enrichment_json,
-            written_at,
-        ])?;
-        if let Some(rel) = synthesized {
-            let id = relationship_id_fingerprint(&rel);
-            let json = serde_json::to_string(&rel)?;
-            let changed = tx
-                .prepare(
-                    "INSERT OR IGNORE INTO relationships
-                     (id_fingerprint, source, session_id, related_session_id,
-                      relationship_type, ts, record_json)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
-                )?
-                .execute(params![
-                    id,
-                    rel.source.wire_str(),
-                    rel.session_id,
-                    rel.related_session_id,
-                    rel.relationship_type.wire_str(),
-                    rel.ts,
-                    json,
-                ])?;
-            derived_rows_written = changed > 0;
+pub(super) fn append_stamp(conn: &mut Connection, stamp: &Stamp) -> Result<()> {
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    insert_stamp(&tx, stamp)?;
+    if let Some(rel) = synthesize_relationship(stamp) {
+        if append_relationships(&tx, &[rel])? > 0 {
+            touch_last_write(&tx)?;
         }
     }
-    if derived_rows_written {
-        touch_last_write(&tx, origin)?;
-    }
     tx.commit()?;
+    Ok(())
+}
+
+/// Store the first-party stamp. During replay we restore derived edges
+/// from all retained stamps, including those absent from the legacy file.
+pub(super) fn insert_stamp(tx: &Transaction<'_>, stamp: &Stamp) -> Result<()> {
+    tx.prepare_cached(
+        "INSERT INTO stamps (source, session_id, ts, selector_json, enrichment_json, written_at)
+         VALUES ('', ?, ?, ?, ?, ?)",
+    )?
+    .execute(params![
+        stamp.selector.session_id,
+        stamp.ts,
+        serde_json::to_string(&stamp.selector)?,
+        serde_json::to_string(&stamp.enrichment)?,
+        now_lex_token(),
+    ])?;
     Ok(())
 }
 

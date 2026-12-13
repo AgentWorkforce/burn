@@ -1,6 +1,6 @@
 //! MCP tool input validation and result framing.
 
-use relayburn_sdk::Enrichment;
+use relayburn_sdk::{Enrichment, FingerprintScope};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -31,6 +31,18 @@ pub(super) fn optional_string(
         .as_str()
         .map(|value| Some(value.to_string()))
         .ok_or_else(|| format!("{tool}: {key} must be a string"))
+}
+
+pub(super) fn fingerprint_scope(args: &Value) -> Result<FingerprintScope, String> {
+    let input = object_input(args, "fingerprint", &["sessionId", "project"])?;
+    let session = optional_string(input, "sessionId", "fingerprint")?;
+    let project = optional_string(input, "project", "fingerprint")?;
+    match (session, project) {
+        (Some(_), Some(_)) => Err("fingerprint: pass at most one of sessionId / project".into()),
+        (Some(id), None) => Ok(FingerprintScope::Session(id)),
+        (None, Some(path)) => Ok(FingerprintScope::Project(path.into())),
+        (None, None) => Ok(FingerprintScope::AllSessions),
+    }
 }
 
 pub(super) fn optional_boolean(
