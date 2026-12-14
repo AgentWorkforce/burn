@@ -345,11 +345,10 @@ fn root_with_two_infs(ctx1: i64, ctx2: i64) -> SpanNode {
 
 /// `--top N` caps output.
 #[test]
-fn top_caps_output() {
-    // Build a tree with 5 inferences, each adding 5000 tokens.
+fn top_selects_the_largest_jumps_in_descending_order() {
     let mut root = SpanNode::new(SpanKind::Turn, "turn");
     root.children.push(make_user_prompt());
-    let ctx_steps = [1000, 6000, 11_000, 16_000, 21_000];
+    let ctx_steps = [1000, 3000, 10_000, 11_000, 16_000];
     for (i, c) in ctx_steps.iter().enumerate() {
         root.children
             .push(make_inf(&format!("req-{i}"), "claude-sonnet-4-6", *c, 0, 0));
@@ -372,7 +371,10 @@ fn top_caps_output() {
         ..ContextDeltaOpts::default()
     };
     let top2 = deltas_for_session_since(&[tree], &[], &pricing, &opts, None);
-    assert_eq!(top2.len(), 2);
+    assert_eq!(
+        top2.iter().map(|d| d.delta_tokens).collect::<Vec<_>>(),
+        [7_000, 5_000]
+    );
 }
 
 /// `--owner main` filter excludes subagent rails.

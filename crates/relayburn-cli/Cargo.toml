@@ -38,12 +38,6 @@ relayburn-sdk = { path = "../relayburn-sdk", version = "5.0.0-next.0" }
 # wiring lands in the Wave 2 fan-out PRs.
 clap = { workspace = true }
 
-# `comfy-table` is used by the shared table renderer in `render::table`.
-# Picked over `tabled` because it ships with sane Unicode/ASCII presets
-# and a simple builder API that maps cleanly onto a `Vec<Vec<String>>`
-# of rows. Wave 2 commands render tabular output through this helper.
-comfy-table = "7"
-
 # TTY-only spinners for long-running CLI work. The draw target is stderr so
 # stdout stays script-friendly.
 indicatif = "0.17"

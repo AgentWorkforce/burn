@@ -1,10 +1,5 @@
-// Native SDK smoke tests for the `@relayburn/sdk` 2.x facade.
-//
-// These tests run the napi-rs facade against the committed cli-golden ledger.
-// They are intentionally shape-level checks now that the old TypeScript SDK
-// package has been removed from the workspace. Set RELAYBURN_SDK_NAPI_BUILT=1
-// after `pnpm run build:napi` to execute them. A fresh local checkout skips
-// cleanly, while CI fails if the gate or native binding is missing.
+// Run with RELAYBURN_SDK_NAPI_BUILT=1 after building the native SDK.
+// CI requires the local binding. See helpers/napi.js.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -13,7 +8,6 @@ import {
   rmSync,
   copyFileSync,
   existsSync,
-  cpSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -33,7 +27,8 @@ const FIXTURE_LEDGER = join(REPO_ROOT, 'tests', 'fixtures', 'cli-golden', 'ledge
 
 function makeLedgerHome() {
   const home = mkdtempSync(join(tmpdir(), 'relayburn-sdk-ledger-'));
-  cpSync(FIXTURE_LEDGER, home, { recursive: true });
+  // Always replay the committed fixture, even if a local run left SQLite files.
+  copyFileSync(join(FIXTURE_LEDGER, 'ledger.jsonl'), join(home, 'ledger.jsonl'));
   return home;
 }
 
@@ -69,6 +64,10 @@ test('sdk facade exposes the expected verb set', async (t) => {
   for (const key of Object.keys(esm)) {
     assert.equal(esm[key], cjs[key], key);
   }
+
+  assert.deepEqual(sdk.BurnErrorCode, {
+    Sdk: 'BURN_SDK', Io: 'BURN_IO', InvalidArgument: 'BURN_INVALID_ARGUMENT',
+  });
 
   for (const name of [
     'Ledger',
@@ -328,7 +327,7 @@ test('analyzeSession requires exactly one of sessionId or path', async (t) => {
   await assert.rejects(sdk.analyzeSession({ harness: 'codex' }), /exactly one of sessionId or path/);
 });
 
-test('read verbs return stable shapes against the fixture ledger', async (t) => {
+test('read verbs report the seeded totals and honor session and tag filters', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
 
@@ -341,7 +340,9 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
       freshness.lastWriteAtMs === undefined || typeof freshness.lastWriteAtMs === 'number',
     );
     const summary = await sdk.summary({ ledgerHome });
-    assert.equal(typeof summary.totalCost, 'number');
+    assert.equal(summary.turnCount, 7);
+    assert.equal(summary.totalTokens, 34_450);
+    assert.ok(summary.totalCost > 0);
     assert.ok(Array.isArray(summary.byModel));
     assert.ok(Array.isArray(summary.byTool));
 
@@ -360,7 +361,9 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
       session: '11111111-1111-1111-1111-111111111111',
     });
     assert.equal(session.sessionId, '11111111-1111-1111-1111-111111111111');
-    assert.equal(typeof session.totalUSD, 'number');
+    assert.equal(session.turnCount, 3);
+    assert.equal(session.totalTokens, 23_450);
+    assert.ok(session.totalUSD > 0 && session.totalUSD < summary.totalCost);
 
     const overhead = await sdk.overhead({ ledgerHome, project: '/tmp/golden-project' });
     assert.equal(overhead.project, '/tmp/golden-project');
@@ -375,7 +378,8 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
     assert.ok(Array.isArray(trim.recommendations));
 
     const hotspots = await sdk.hotspots({ ledgerHome });
-    assert.equal(typeof hotspots.kind, 'string');
+    assert.equal(hotspots.kind, 'attribution');
+    assert.equal(hotspots.turnsAnalyzed, 6);
 
     assert.equal(sdk.HotspotsGroupBy.Findings, 'findings');
     const hotspotFindings = await sdk.hotspots({
@@ -393,7 +397,7 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
       groupBy: 'findings',
       contextOutputMinTokens: 1_000_000,
     });
-    assert.equal(cjsFindings.kind, 'findings');
+    assert.deepEqual(cjsFindings, hotspotFindings);
     await assert.rejects(
       cjs.hotspots({ ledgerHome, contextOutputMinTokens: -1 }),
       RangeError,
@@ -401,10 +405,11 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
 
     const compare = await sdk.compare({
       ledgerHome,
-      models: ['claude-sonnet-4-5', 'claude-opus-4-7'],
+      models: ['claude-sonnet-4-6', 'claude-opus-4-7'],
       minFidelity: 'partial',
     });
-    assert.ok(Array.isArray(compare.cells));
+    assert.equal(compare.totals['claude-sonnet-4-6'].turns, 4);
+    assert.equal(compare.totals['claude-opus-4-7'].turns, 0);
     assert.equal(compare.fidelity.minimum, 'partial');
 
     const fp = await sdk.fingerprint({ ledgerHome });
@@ -424,7 +429,7 @@ test('read verbs return stable shapes against the fixture ledger', async (t) => 
   }
 });
 
-test('span tree, flow graph, and context delta verbs return stable shapes', async (t) => {
+test('span trees, flow graph and context deltas describe the same three turns', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
 
@@ -432,21 +437,12 @@ test('span tree, flow graph, and context delta verbs return stable shapes', asyn
   const session = '11111111-1111-1111-1111-111111111111';
   try {
     const trees = await sdk.sessionSpanTrees({ sessionId: session, ledgerHome });
-    assert.ok(Array.isArray(trees));
-    if (trees.length > 0) {
-      assert.equal(trees[0].sessionId, session);
-      assert.equal(typeof trees[0].turnId, 'string');
-      assert.equal(typeof trees[0].root.kind, 'string');
-      assert.ok(Array.isArray(trees[0].root.children));
-
-      const single = await sdk.turnSpanTree({
-        sessionId: session,
-        turnId: trees[0].turnId,
-        ledgerHome,
-      });
-      assert.equal(single.turnId, trees[0].turnId);
-      assert.equal(single.root.kind, trees[0].root.kind);
-    }
+    assert.deepEqual(trees.map((tree) => tree.turnId), ['msg-c1-1', 'msg-c1-2', 'msg-c1-3']);
+    assert.equal(trees[0].sessionId, session);
+    assert.equal(trees[0].root.kind, 'turn');
+    assert.deepEqual(trees[0].root.children.map((node) => node.kind), ['user-prompt', 'inference']);
+    const single = await sdk.turnSpanTree({ sessionId: session, turnId: 'msg-c1-2', ledgerHome });
+    assert.deepEqual(single, trees[1]);
 
     const empty = await sdk.sessionSpanTrees({
       sessionId: 'not-a-session',
@@ -461,28 +457,26 @@ test('span tree, flow graph, and context delta verbs return stable shapes', asyn
 
     const graph = await sdk.flowGraph({ sessionId: session, ledgerHome });
     assert.equal(graph.sessionId, session);
-    assert.equal(typeof graph.turnCount, 'number');
-    assert.ok(Array.isArray(graph.nodes));
-    assert.ok(Array.isArray(graph.edges));
-    for (const node of graph.nodes) {
-      assert.ok(node.model === null || typeof node.model === 'string');
-    }
+    assert.equal(graph.turnCount, 3);
+    const inferences = graph.nodes.filter((node) => node.kind === 'inference');
+    assert.deepEqual(inferences.map((node) => node.tokens.input), [1500, 1800, 1200]);
+    assert.equal(inferences[0].model, 'claude-sonnet-4-6');
+    const read = graph.nodes.find((node) => node.kind === 'tool-use' && node.label === 'Read');
+    assert.ok(read);
+    assert.ok(graph.edges.some((edge) => edge.from === inferences[0].id && edge.to === read.id));
 
     const deltas = await sdk.contextDelta({ session, ledgerHome });
-    assert.ok(Array.isArray(deltas));
-    for (const d of deltas) {
-      assert.equal(typeof d.sessionId, 'string');
-      assert.equal(typeof d.turnId, 'string');
-      assert.equal(typeof d.ownerRail.kind, 'string');
-      assert.ok(
-        typeof d.priorContextTokens === 'number' || typeof d.priorContextTokens === 'bigint',
-      );
-      assert.ok(
-        typeof d.currentContextTokens === 'number' || typeof d.currentContextTokens === 'bigint',
-      );
-      assert.ok(typeof d.deltaTokens === 'number' || typeof d.deltaTokens === 'bigint');
-      assert.ok(Array.isArray(d.intervening));
-    }
+    assert.equal(deltas.length, 1);
+    const [delta] = deltas;
+    assert.equal(delta.sessionId, session);
+    assert.equal(delta.turnId, 'msg-c1-2');
+    assert.equal(delta.ownerRail.kind, 'main');
+    assert.equal(delta.priorContextTokens, 6500);
+    assert.equal(delta.currentContextTokens, 8000);
+    assert.equal(delta.deltaTokens, 1500);
+    assert.equal(delta.intervening[0].kind, 'user-prompt');
+    const all = await sdk.contextDelta({ session, ledgerHome, minDelta: 0 });
+    assert.deepEqual(all.map((row) => row.deltaTokens), [1500, 200]);
 
     await assert.rejects(
       () => sdk.contextDelta({ ledgerHome, owner: 'both' }),
@@ -551,22 +545,52 @@ test('ledgerFreshness returns null threshold when warnings are disabled', async 
   }
 });
 
-test('2.x extension verbs return stable shapes against the fixture ledger', async (t) => {
+test('exportLedger preserves counters above the safe integer range as BigInt', async (t) => {
+  const sdk = await loadNapiSdk(t);
+  if (!sdk) return;
+
+  const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-export-'));
+  t.after(() => rmSync(ledgerHome, { recursive: true, force: true }));
+  // Write the decimal digits directly so JS never rounds the fixture through Number.
+  const large = 9_007_199_254_740_993n;
+  const base = { v: 1, source: 'claude-code', sessionId: 's', ts: '2026-04-20T00:00:00Z' };
+  const usage = { input: 1, output: 2, reasoning: 0, cacheRead: 0, cacheCreate5m: 0, cacheCreate1h: 0 };
+  const line = (kind, fields) => JSON.stringify({ kind, record: { ...base, ...fields } },
+    (_, value) => typeof value === 'bigint' ? JSON.rawJSON(value.toString()) : value);
+  writeFileSync(join(ledgerHome, 'ledger.jsonl'), [
+    line('turn', { messageId: 'm', model: 'test', toolCalls: [], usage, turnIndex: large }),
+    line('tool_result_event', {
+      toolUseId: 'r', status: 'completed', eventSource: 'tool_result',
+      eventIndex: large + 2n, contentLength: large + 4n,
+    }),
+    line('compaction', { tokensBeforeCompact: large + 6n }),
+  ].join('\n') + '\n');
+
+  const rows = await sdk.exportLedger({ ledgerHome });
+  const record = (kind) => rows.find((row) => row.kind === kind).record;
+  assert.equal(record('turn').turnIndex, large);
+  assert.equal(record('turn').usage.input, 1);
+  assert.equal(record('tool_result_event').eventIndex, large + 2n);
+  assert.equal(record('tool_result_event').contentLength, large + 4n);
+  assert.equal(record('compaction').tokensBeforeCompact, large + 6n);
+});
+
+test('reports, search and exports reflect the fixture ledger', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
 
   const ledgerHome = makeLedgerHome();
   try {
+    // The historical event log has no full-text content sidecar.
     const search = await sdk.search({ ledgerHome, query: 'golden', limit: 5 });
-    assert.equal(search.query, 'golden');
-    assert.ok(Array.isArray(search.hits));
+    assert.deepEqual(search, { query: 'golden', hits: [] });
+    await assert.rejects(sdk.search({ ledgerHome, query: 'golden', limit: 1.5 }), RangeError);
 
     const ledgerRows = await sdk.exportLedger({ ledgerHome });
-    assert.ok(Array.isArray(ledgerRows));
-    assert.ok(ledgerRows.length > 0);
-
+    assert.equal(ledgerRows.filter((row) => row.kind === 'turn').length, 7);
     const stampRows = await sdk.exportStamps({ ledgerHome });
-    assert.ok(Array.isArray(stampRows));
+    assert.equal(stampRows.length, 1);
+    assert.equal(stampRows[0].enrichment.workflowId, 'wf-golden');
 
     const capabilities = sdk.capabilities();
     assert.equal(capabilities.packageName, 'relayburn-sdk');
@@ -670,6 +694,14 @@ test('writePendingStamp writes a launcher-safe manifest', async (t) => {
     const manifest = JSON.parse(readFileSync(join(ledgerHome, 'pending-stamps', files[0]), 'utf8'));
     assert.equal(manifest.harness, 'claude');
     assert.equal(manifest.enrichment.agentworkforce, '1');
+
+    // A regular file cannot serve as the directory for another manifest.
+    await assert.rejects(sdk.writePendingStamp({
+      ledgerHome: result.file,
+      harness: 'claude',
+      cwd: '/tmp/project',
+      enrichment: { persona: 'code-reviewer' },
+    }), { code: sdk.BurnErrorCode.Io });
   } finally {
     rmSync(ledgerHome, { recursive: true, force: true });
   }
@@ -688,7 +720,7 @@ test('writeStamp folds enrichment onto an exact session id', async (t) => {
     });
     const stamps = await sdk.exportStamps({ ledgerHome });
     assert.equal(stamps.length, 1, 'expected one stamp row');
-    const record = stamps[0].record ?? stamps[0];
+    const [record] = stamps;
     assert.equal(record.selector.sessionId, 'pear-session-7f3b9b4c');
     assert.equal(record.enrichment.spawner, 'pear');
     assert.equal(record.enrichment.spawned_by, 'direct');
@@ -705,7 +737,7 @@ test('writeStamp rejects empty selector', async (t) => {
   try {
     await assert.rejects(
       sdk.writeStamp({ ledgerHome, enrichment: { k: 'v' } }),
-      /sessionId or messageId/,
+      { code: sdk.BurnErrorCode.InvalidArgument, message: /sessionId or messageId/ },
     );
   } finally {
     rmSync(ledgerHome, { recursive: true, force: true });

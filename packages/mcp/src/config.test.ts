@@ -40,17 +40,4 @@ describe('buildMcpConfig', () => {
     const parsed = parse(config);
     assert.equal(parsed.mcpServers.burn.command, '/opt/tools/burn');
   });
-
-  it('produces a JSON string that round-trips through JSON.parse', () => {
-    const { config } = buildMcpConfig({ sessionId: SESSION_ID });
-    assert.doesNotThrow(() => JSON.parse(config));
-  });
-
-  it('bakes the session id into args so tools default to the running session', () => {
-    const { config } = buildMcpConfig({ sessionId: SESSION_ID });
-    const parsed = parse(config);
-    const idIdx = parsed.mcpServers.burn.args.indexOf('--session-id');
-    assert.notEqual(idIdx, -1);
-    assert.equal(parsed.mcpServers.burn.args[idIdx + 1], SESSION_ID);
-  });
 });

@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Native tests now check exported integers above the JavaScript safe range, error codes, and fixture results for session and context queries.
 - Upgraded `ai-hist` to `0.65` for OpenCode 2 SQLite (`session_v2`), Cursor chat/editor/subagent coverage, and compressed `.jsonl.zst` Codex rollouts.
 
 - Added runnable examples for reporting costs by model and measuring one transcript without a ledger.

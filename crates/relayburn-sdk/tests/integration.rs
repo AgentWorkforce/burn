@@ -2,9 +2,7 @@
 //!
 //! Opens a fixture ledger in a `TempDir`, appends a small set of records
 //! (one turn, one content blob with a known FTS token, one stamp), and
-//! exercises every verb in both forms (LedgerHandle method + free
-//! function). Assertions are structural — the goal is "the wrappers plumb
-//! through correctly," not full parity with the TS sibling on real data.
+//! checks the seeded data through both ledger methods and free functions.
 
 // Seal this test process away from the user's real stores before any test runs.
 use relayburn_test_seal as _;
@@ -115,30 +113,37 @@ fn sdk_verbs_round_trip_against_a_fixture_ledger() {
 
     let handle = Ledger::open(LedgerOpenOptions::with_home(home.path())).expect("open");
 
-    // 1. summary — handle + free
+    // summary — handle + free
     let s = handle
         .summary(SummaryOptions::default())
         .expect("handle summary");
     assert_eq!(s.turn_count, 1);
     assert_eq!(s.by_model.len(), 1);
     assert_eq!(s.by_model[0].model, "claude-sonnet-4-6");
-    assert!(s.total_tokens > 0);
+    assert_eq!(s.total_tokens, 150);
     let s2 = summary(SummaryOptions {
         ledger_home: Some(home.path().to_path_buf()),
         ..Default::default()
     })
     .expect("free summary");
-    assert_eq!(s2.turn_count, 1);
+    assert_eq!(s2.total_tokens, s.total_tokens);
+    assert_eq!(s2.turn_count, s.turn_count);
     let sr = handle
         .summary_report(SummaryReportOptions::default())
         .expect("handle summary_report");
-    assert!(matches!(sr, SummaryReport::Grouped(_)));
     let sr2 = summary_report(SummaryReportOptions {
         ledger_home: Some(home.path().to_path_buf()),
         ..Default::default()
     })
     .expect("free summary_report");
-    assert!(matches!(sr2, SummaryReport::Grouped(_)));
+    for report in [sr, sr2] {
+        let SummaryReport::Grouped(grouped) = report else {
+            panic!("expected a grouped report");
+        };
+        assert_eq!(grouped.turn_count, 1);
+        assert_eq!(grouped.rows.len(), 1);
+        assert_eq!(grouped.rows[0].total_tokens, 150);
+    }
     let tagged = handle
         .summary(SummaryOptions {
             tags: Some(Enrichment::from([(
@@ -177,7 +182,7 @@ fn sdk_verbs_round_trip_against_a_fixture_ledger() {
     assert_eq!(tagged_report.rows.len(), 1);
     assert_eq!(tagged_report.rows[0].turns, 1);
 
-    // 2. session_cost — handle + free
+    // session_cost — handle + free
     let sc = handle
         .session_cost(SessionCostOptions {
             session: Some(SESSION_ID.into()),
@@ -191,70 +196,77 @@ fn sdk_verbs_round_trip_against_a_fixture_ledger() {
         ledger_home: Some(home.path().to_path_buf()),
     })
     .expect("free session_cost");
-    assert_eq!(sc2.turn_count, 1);
+    assert_eq!(sc2.session_id, sc.session_id);
+    assert_eq!(sc2.turn_count, sc.turn_count);
+    assert_eq!(sc2.total_tokens, 150);
 
-    // 3. overhead — handle + free. No CLAUDE.md/AGENTS.md in the test
-    // project, so we expect an empty result with a zero grand total.
+    // Put one instruction file inside the project. Ancestor files may also
+    // be discovered, so only assert on the file this test controls.
     let project = TempDir::new().expect("project tmp");
-    let oh = handle
-        .overhead(OverheadOptions {
-            project: Some(project.path().to_path_buf()),
-            harness_home: Some(project.path().join("empty-home")),
-            ..Default::default()
-        })
-        .expect("handle overhead");
-    assert_eq!(oh.grand_total, 0.0);
-    let project_root = std::fs::canonicalize(project.path()).expect("canonical project tmp");
-    assert!(!oh
-        .files
-        .iter()
-        .any(|file| Path::new(&file.path).starts_with(&project_root)));
-    let _oh2 = overhead(OverheadOptions {
-        project: Some(project.path().to_path_buf()),
-        ledger_home: Some(home.path().to_path_buf()),
-        harness_home: Some(project.path().join("empty-home")),
+    let root = project.path().canonicalize().unwrap();
+    let instructions = root.join("CLAUDE.md");
+    std::fs::write(&instructions, "# Project\nRun the tests.\n").unwrap();
+    let options = OverheadOptions {
+        project: Some(root.clone()),
+        harness_home: Some(root.join("empty-home")),
         ..Default::default()
+    };
+    let oh = handle.overhead(options.clone()).expect("handle overhead");
+    let oh2 = overhead(OverheadOptions {
+        ledger_home: Some(home.path().to_path_buf()),
+        ..options
     })
     .expect("free overhead");
+    for report in [oh, oh2] {
+        assert_eq!(report.grand_total, 0.0);
+        assert!(report
+            .files
+            .iter()
+            .any(|file| Path::new(&file.path) == instructions));
+    }
 
-    // 4. overhead_trim — handle + free. Same project, expect no
-    // recommendations.
-    let trim = handle
-        .overhead_trim(OverheadTrimOptions {
-            project: Some(project.path().to_path_buf()),
-            harness_home: Some(project.path().join("empty-home")),
-            ..Default::default()
-        })
-        .expect("handle overhead_trim");
-    assert!(trim.recommendations.iter().all(|recommendation| {
-        let path = Path::new(&recommendation.file);
-        path.is_absolute() && !path.starts_with(&project_root)
-    }));
-    let _trim2 = overhead_trim(OverheadTrimOptions {
-        project: Some(project.path().to_path_buf()),
-        ledger_home: Some(home.path().to_path_buf()),
-        harness_home: Some(project.path().join("empty-home")),
+    let trim_options = OverheadTrimOptions {
+        project: Some(root.clone()),
+        harness_home: Some(root.join("empty-home")),
         ..Default::default()
+    };
+    let trim = handle
+        .overhead_trim(trim_options.clone())
+        .expect("handle overhead_trim");
+    let trim2 = overhead_trim(OverheadTrimOptions {
+        ledger_home: Some(home.path().to_path_buf()),
+        ..trim_options
     })
     .expect("free overhead_trim");
+    for report in [trim, trim2] {
+        let recommendation = report
+            .recommendations
+            .iter()
+            .find(|r| r.file == "CLAUDE.md")
+            .expect("recommendation for the project file");
+        assert_eq!(recommendation.section.heading, "# Project");
+        assert_eq!(recommendation.projected_savings.across_window_usd, 0.0);
+    }
 
-    // 5. hotspots — handle + free. The fixture turn has no fidelity
-    // coverage, so attribution refuses; the discriminated union still
-    // returns the attribution shape with `refused = true`.
+    // Legacy turns with no fidelity metadata remain eligible for attribution.
     let h = handle
         .hotspots(HotspotsOptions::default())
         .expect("handle hotspots");
-    match h {
-        HotspotsResult::Attribution(_) => {}
-        other => panic!("expected attribution shape, got {other:?}"),
-    }
-    let _h2 = hotspots(HotspotsOptions {
+    let h2 = hotspots(HotspotsOptions {
         ledger_home: Some(home.path().to_path_buf()),
         ..Default::default()
     })
     .expect("free hotspots");
+    for result in [h, h2] {
+        let HotspotsResult::Attribution(report) = result else {
+            panic!("expected attribution");
+        };
+        assert_eq!(report.refused, None);
+        assert_eq!(report.turns_analyzed, 1);
+        assert_eq!(report.sessions[0].session_id, SESSION_ID);
+    }
 
-    // 6. compare — handle + free. The fixture has one populated model and
+    // compare — handle + free. The fixture has one populated model and
     // one explicitly requested absent model.
     let cmp = handle
         .compare(CompareOptions {
@@ -274,12 +286,13 @@ fn sdk_verbs_round_trip_against_a_fixture_ledger() {
     .expect("free compare");
     assert_eq!(cmp2.analyzed_turns, 1);
 
-    // 7. search — handle + free. The content body contains the unique
+    // search — handle + free. The content body contains the unique
     // token, so an FTS query must find at least one hit.
     let sr = handle
         .search(SearchQueryOptions::new(FTS_TOKEN))
         .expect("handle search");
-    assert!(!sr.hits.is_empty(), "search must hit the seeded blob");
+    assert_eq!(sr.hits.len(), 1);
+    assert_eq!(sr.hits[0].message_id, "msg_1");
     assert_eq!(sr.hits[0].session_id, SESSION_ID);
     let sr2 = search(SearchQueryOptions {
         query: FTS_TOKEN.into(),
@@ -287,55 +300,47 @@ fn sdk_verbs_round_trip_against_a_fixture_ledger() {
         ..Default::default()
     })
     .expect("free search");
-    assert!(!sr2.hits.is_empty());
+    assert_eq!(sr2.hits, sr.hits);
 
-    // 8. export_ledger — handle + free. The seeded turn must show up as
-    // at least one JSONL row of kind "turn".
+    // Both export paths must return the same records.
     let ledger_rows: Vec<_> = handle
         .export_ledger(ExportLedgerOptions::default())
         .expect("handle export_ledger")
         .collect();
-    assert!(
-        !ledger_rows.is_empty(),
-        "exported ledger must include the turn"
-    );
-    assert!(
-        ledger_rows
-            .iter()
-            .any(|v| v.get("kind").and_then(|k| k.as_str()) == Some("turn")),
-        "expected at least one row with kind=turn",
-    );
-    let _ledger_rows2: Vec<_> = export_ledger(ExportLedgerOptions {
+    let turns: Vec<_> = ledger_rows
+        .iter()
+        .filter(|row| row["kind"] == "turn")
+        .collect();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["record"]["messageId"], "msg_1");
+    assert_eq!(turns[0]["record"]["sessionId"], SESSION_ID);
+    let ledger_rows2: Vec<_> = export_ledger(ExportLedgerOptions {
         ledger_home: Some(home.path().to_path_buf()),
     })
     .expect("free export_ledger")
     .collect();
+    assert_eq!(ledger_rows2, ledger_rows);
 
-    // 9. export_stamps — handle + free. The seeded stamp must round-trip.
+    // export_stamps — handle + free. The seeded stamp must round-trip.
     let stamp_rows: Vec<_> = handle
         .export_stamps(ExportStampsOptions::default())
         .expect("handle export_stamps")
         .collect();
-    assert!(
-        !stamp_rows.is_empty(),
-        "exported stamps must include the stamp"
-    );
-    assert!(
-        stamp_rows
-            .iter()
-            .any(|v| v.get("kind").and_then(|k| k.as_str()) == Some("stamp")),
-        "expected at least one row with kind=stamp",
-    );
-    let _stamp_rows2: Vec<_> = export_stamps(ExportStampsOptions {
+    assert_eq!(stamp_rows.len(), 1);
+    assert_eq!(stamp_rows[0]["kind"], "stamp");
+    assert_eq!(stamp_rows[0]["selector"]["sessionId"], SESSION_ID);
+    assert_eq!(stamp_rows[0]["enrichment"]["role"], "integration-test");
+    let stamp_rows2: Vec<_> = export_stamps(ExportStampsOptions {
         ledger_home: Some(home.path().to_path_buf()),
     })
     .expect("free export_stamps")
     .collect();
+    assert_eq!(stamp_rows2, stamp_rows);
 }
 
 #[test]
 fn ingest_with_empty_history_returns_zero_report_via_handle_and_free_fn() {
-    // 10. ingest — handle + free. Both forms bootstrap a relayhistory store
+    // ingest — handle + free. Both forms bootstrap a relayhistory store
     // under an empty provider home and return an all-zero report without
     // scanning the developer's HOME.
     let home = TempDir::new().expect("home tmp");

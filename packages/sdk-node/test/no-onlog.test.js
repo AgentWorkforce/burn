@@ -1,13 +1,5 @@
-// Regression guard for issue #374. The 2.x Node facade is SQLite-native and
-// has no archive-fallback path to surface, so `onLog` was always a no-op at
-// the napi boundary. We removed it from the public option types; this test
-// fails if it ever sneaks back in (verb-by-verb), so we don't accidentally
-// re-document a callback that doesn't fire.
-//
-// Also asserts that calling each verb with a stray `onLog` property is
-// tolerated at runtime — JS allows extra props on options bags, and we don't
-// want to break embedders mid-migration from 1.x just because they haven't
-// dropped the field yet.
+// Regression for #374. Older callers can still supply onLog, but the native
+// SDK has no archive fallback to report and no longer advertises this callback.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -34,18 +26,18 @@ test('public option types no longer declare onLog (#374)', () => {
   );
 });
 
-test('verbs tolerate a stray onLog property at runtime', async (t) => {
+test('verbs ignore a stray onLog callback at runtime', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
 
-  // Cast through any-shape to bypass the now-stricter option types: the
-  // contract under test is the runtime forgiveness, not the TS shape.
   const ledgerHome = mkdtempSync(join(tmpdir(), 'relayburn-sdk-onlog-'));
-  const stray = { ledgerHome, onLog: () => {} };
+  const onLog = t.mock.fn();
+  const stray = { ledgerHome, onLog };
   try {
-    await assert.doesNotReject(() => sdk.summary(stray));
-    await assert.doesNotReject(() => sdk.sessionCost(stray));
-    await assert.doesNotReject(() => sdk.hotspots(stray));
+    await sdk.summary(stray);
+    await sdk.sessionCost(stray);
+    await sdk.hotspots(stray);
+    assert.equal(onLog.mock.callCount(), 0);
   } finally {
     rmSync(ledgerHome, { recursive: true, force: true });
   }

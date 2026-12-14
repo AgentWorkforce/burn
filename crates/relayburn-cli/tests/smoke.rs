@@ -1,20 +1,4 @@
-//! Smoke test for the `burn` CLI scaffold.
-//!
-//! Drives the actual binary (`cargo run -p relayburn-cli --bin burn`)
-//! through `assert_cmd` to prove that:
-//!
-//! 1. `burn --help` exits 0 and emits non-empty stdout listing all
-//!    registered subcommands.
-//! 2. `burn <subcommand> --help` exits 0 for every subcommand we have a
-//!    stub for. clap auto-generates the help block from the `Command`
-//!    enum's doc comments, so a regression in the derive layer would
-//!    surface here.
-//! 3. Invoking a stub without `--help` exits 1 with the documented
-//!    "not yet implemented" message — Wave 2 PRs replace this exit
-//!    with their real presenter, so the test serves as a tripwire
-//!    against an accidentally-empty stub.
-//! 4. `burn --version` exits 0 (clap derives this from the workspace
-//!    `package.version`).
+//! End-to-end checks of the built CLI, including its output and exit codes.
 
 // Seal this test process away from the user's real stores before any test runs.
 use relayburn_test_seal as _;
@@ -22,10 +6,6 @@ use relayburn_test_seal as _;
 use assert_cmd::Command;
 use predicates::prelude::*;
 
-/// Every top-level subcommand the scaffold registers. Keep this list
-/// in sync with `cli::Command` — adding a variant there should bump
-/// this list, and Wave 2 PRs that delete a stub should drop the entry
-/// here as part of the same PR.
 const SUBCOMMANDS: &[&str] = &[
     "measure",
     "analyze",
@@ -107,18 +87,6 @@ fn analyze_without_a_session_is_a_usage_error() {
         .stderr(predicate::str::contains("SESSION_ID"));
 }
 
-/// Subcommands that still print "not yet implemented" when invoked
-/// without args. Wave 2 D1 wired up `summary` and `hotspots`, D2 wired
-/// up `overhead`, D3 wired up `compare`, D4 wired up `state`, and D8 wired
-/// up `ingest` + `mcp-server` as real
-/// presenters — every subcommand is now wired, so this list is empty
-/// and `each_stub_exits_one_with_not_yet_implemented_message` becomes
-/// a no-op iteration. The constant is retained so a future scaffold
-/// (a new stub subcommand) has somewhere to land without re-introducing
-/// the iteration helper.
-const UNIMPLEMENTED_SUBCOMMANDS: &[&str] = &[];
-
-/// Helper: build a `Command` driving the locally-built `burn` binary.
 fn burn() -> Command {
     Command::cargo_bin("burn").expect("`burn` binary must build for the smoke test")
 }
@@ -220,7 +188,8 @@ fn historical_jsonl_bootstrap_warns_in_summary_and_mcp_reads() {
             assert_eq!(responses.len(), tools.len());
             let mut seen = [false; 3];
             for response in responses {
-                let id = response["id"].as_u64().expect("numeric request id") as usize;
+                let id = usize::try_from(response["id"].as_u64().expect("numeric request id"))
+                    .expect("id fits usize");
                 let tool = tools.get(id).expect("known request id");
                 assert!(!seen[id], "duplicate response id {id}");
                 seen[id] = true;
@@ -299,11 +268,12 @@ fn never_written_ledger_warns() {
 fn top_level_help_lists_every_subcommand() {
     let output = burn().arg("--help").assert().success().get_output().clone();
     let stdout = String::from_utf8(output.stdout).expect("help should be valid UTF-8");
-    assert!(!stdout.is_empty(), "--help must emit non-empty stdout");
     for sub in SUBCOMMANDS {
         assert!(
-            stdout.contains(sub),
-            "expected `--help` to mention subcommand `{sub}`; got:\n{stdout}",
+            stdout
+                .lines()
+                .any(|line| line.split_whitespace().next() == Some(*sub)),
+            "missing command `{sub}` in help:\n{stdout}",
         );
     }
     assert!(
@@ -315,40 +285,19 @@ fn top_level_help_lists_every_subcommand() {
 }
 
 #[test]
-fn each_subcommand_help_exits_zero_with_non_empty_stdout() {
-    for sub in SUBCOMMANDS {
-        let output = burn()
-            .args([sub, "--help"])
+fn subcommand_help_identifies_the_requested_command() {
+    for command in SUBCOMMANDS
+        .iter()
+        .copied()
+        .chain(["overhead trim", "update toggle-auto-update"])
+    {
+        burn()
+            .args(command.split_whitespace())
+            .arg("--help")
             .assert()
             .success()
-            .get_output()
-            .clone();
-        let stdout = String::from_utf8(output.stdout).expect("help should be valid UTF-8");
-        assert!(
-            !stdout.is_empty(),
-            "`{sub} --help` should emit non-empty stdout; got empty",
-        );
+            .stdout(predicate::str::contains(format!("Usage: burn {command} ")));
     }
-}
-
-#[test]
-fn overhead_trim_help_exits_zero_with_non_empty_stdout() {
-    // `burn overhead` is no longer in UNIMPLEMENTED_SUBCOMMANDS, so the
-    // parent `each_subcommand_help_exits_zero_with_non_empty_stdout`
-    // covers its top-level help. The nested `trim` subcommand has its
-    // own `clap` derive though; cover it explicitly so a regression in
-    // the nested-action help wiring doesn't slip past CI.
-    let output = burn()
-        .args(["overhead", "trim", "--help"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).expect("help should be valid UTF-8");
-    assert!(
-        !stdout.is_empty(),
-        "`overhead trim --help` should emit non-empty stdout; got empty",
-    );
 }
 
 #[test]
@@ -452,21 +401,6 @@ fn overhead_deltas_rejects_kind_and_duplicate_since() {
 }
 
 #[test]
-fn update_toggle_auto_update_help_exits_zero_with_non_empty_stdout() {
-    let output = burn()
-        .args(["update", "toggle-auto-update", "--help"])
-        .assert()
-        .success()
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).expect("help should be valid UTF-8");
-    assert!(
-        !stdout.is_empty(),
-        "`update toggle-auto-update --help` should emit non-empty stdout; got empty",
-    );
-}
-
-#[test]
 fn update_toggle_auto_update_json_writes_state_without_network() {
     let home = tempfile::TempDir::new().expect("tmp RELAYBURN_HOME");
 
@@ -525,28 +459,7 @@ fn update_check_and_force_are_mutually_exclusive() {
 }
 
 #[test]
-fn each_stub_exits_one_with_not_yet_implemented_message() {
-    for sub in UNIMPLEMENTED_SUBCOMMANDS {
-        // Run the stub with no extra args. The default exit-code
-        // contract for the scaffold is `EXIT_NOT_YET_IMPLEMENTED == 1`;
-        // assert it explicitly so a future Wave 2 PR that wires up a
-        // real presenter is forced to update this assertion (and the
-        // scaffold acceptance criterion). Subcommands that have already
-        // been wired up live in `SUBCOMMANDS` but not here.
-        burn()
-            .arg(sub)
-            .assert()
-            .code(1)
-            .stderr(predicate::str::contains("not yet implemented"));
-    }
-}
-
-#[test]
 fn compare_command_rejects_missing_models() {
-    // `burn compare` is wired (Wave 2 D3); no positional list means
-    // exit 2 + the canonical "needs at least 2 models" message. This
-    // asserts the wired path exists so a future regression that nukes
-    // the dispatch arm fails loud.
     burn()
         .arg("compare")
         .assert()
@@ -556,50 +469,31 @@ fn compare_command_rejects_missing_models() {
 
 #[test]
 fn json_mode_emits_error_envelope_on_argument_failure() {
-    // The `--json` global flips error reporting from a stderr line to
-    // a `{"error": …}` JSON envelope on stdout. Cover the toggle so
-    // every wired Wave 2 command inherits a consistent JSON-mode error
-    // shape. With every subcommand now wired, we pivot from the old
-    // "still-stubbed" target to a wired command's argument-validation
-    // failure (`burn compare` with no positional models) — same code
-    // path through `report_error`, same envelope shape.
-    let output = burn()
-        .args(["--json", "compare"])
-        .assert()
-        .code(2)
-        .get_output()
-        .clone();
-    let stdout = String::from_utf8(output.stdout).expect("stdout should be valid UTF-8");
-    assert!(
-        stdout.contains("\"error\""),
-        "expected JSON-mode envelope on stdout; got:\n{stdout}",
-    );
-    assert!(
-        stdout.contains("needs at least 2 models"),
-        "expected JSON-mode envelope to carry the compare error message; got:\n{stdout}",
-    );
+    let output = burn().args(["--json", "compare"]).assert().code(2);
+    let envelope: serde_json::Value =
+        serde_json::from_slice(&output.get_output().stdout).expect("one JSON document");
+    assert!(envelope["error"]
+        .as_str()
+        .unwrap()
+        .contains("needs at least 2 models"));
 }
 
 #[test]
-fn version_flag_exits_zero() {
-    burn()
-        .arg("--version")
-        .assert()
-        .success()
-        .stdout(predicate::str::is_empty().not());
-}
-
-#[test]
-fn unknown_subcommand_exits_non_zero() {
-    burn()
-        .arg("definitely-not-a-real-subcommand")
-        .assert()
-        .failure();
+fn version_flag_reports_the_package_version() {
+    burn().arg("--version").assert().success().stdout(concat!(
+        "burn ",
+        env!("CARGO_PKG_VERSION"),
+        "\n"
+    ));
 }
 
 #[test]
 fn run_subcommand_is_not_registered() {
-    burn().args(["run", "--help"]).assert().failure();
+    burn()
+        .args(["run", "--help"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("unrecognized subcommand 'run'"));
 }
 
 #[test]
@@ -648,14 +542,55 @@ fn hotspots_group_by_and_patterns_are_mutually_exclusive() {
         .stderr(predicate::str::contains("mutually exclusive"));
 }
 
-/// `burn state reset` (no `--force`) is a dry-run: it must open the
-/// ledger, count what would be dropped, print a "would drop ... " line,
-/// and exit 0 *without* mutating either DB. Pin the contract here so a
-/// future refactor can't silently turn the dry-run destructive.
-#[test]
-fn state_reset_dry_run_does_not_mutate() {
-    let home = tempfile::TempDir::new().expect("tmp RELAYBURN_HOME");
+fn seeded_ledger() -> tempfile::TempDir {
+    use relayburn_sdk::{
+        ContentKind, ContentRecord, ContentRole, Ledger, LedgerOpenOptions, SourceKind, Stamp,
+        StampSelector,
+    };
+    let home = tempfile::tempdir().expect("temporary ledger home");
+    seed_one_turn(home.path());
+    let mut handle =
+        Ledger::open(LedgerOpenOptions::with_home(home.path())).expect("open seeded ledger");
+    let ledger = handle.raw_mut();
+    let stamp = Stamp::new(
+        "2026-01-01T00:00:00Z",
+        StampSelector {
+            session_id: Some("stale-session".into()),
+            ..Default::default()
+        },
+        [("role".into(), "review".into())].into(),
+    )
+    .expect("build stamp");
+    ledger.append_stamp(&stamp).expect("seed stamp");
+    ledger
+        .append_content(&[ContentRecord {
+            v: 1,
+            source: SourceKind::Codex,
+            session_id: "stale-session".into(),
+            message_id: "stale-message".into(),
+            ts: "2026-01-01T00:00:00Z".into(),
+            role: ContentRole::Assistant,
+            kind: ContentKind::Text,
+            text: Some("seeded".into()),
+            tool_use: None,
+            tool_result: None,
+        }])
+        .expect("seed content");
+    home
+}
 
+fn assert_ledger_counts(home: &std::path::Path, turns: i64, stamps: i64, content: i64) {
+    let handle = relayburn_sdk::Ledger::open(relayburn_sdk::LedgerOpenOptions::with_home(home))
+        .expect("reopen ledger");
+    let ledger = handle.raw();
+    assert_eq!(ledger.count_table("turns").expect("count turns"), turns);
+    assert_eq!(ledger.count_table("stamps").expect("count stamps"), stamps);
+    assert_eq!(ledger.count_content().expect("count content"), content);
+}
+
+#[test]
+fn state_reset_requires_force_to_drop_turns_stamps_and_content() {
+    let home = seeded_ledger();
     burn()
         .args(["state", "reset"])
         .env("RELAYBURN_HOME", home.path())
@@ -664,48 +599,25 @@ fn state_reset_dry_run_does_not_mutate() {
         .assert()
         .success()
         .stdout(predicate::str::contains("dry run"))
+        .stdout(predicate::str::contains(
+            "1 event row + 1 stamp + 1 content row",
+        ))
         .stdout(predicate::str::contains("--force"));
-
-    // Both DB files should exist (Ledger::open creates them) and be
-    // sized like a freshly-bootstrapped empty layout.
-    assert!(
-        home.path().join("burn.sqlite").is_file(),
-        "burn.sqlite must exist after dry-run open"
-    );
-    assert!(
-        home.path().join("content.sqlite").is_file(),
-        "content.sqlite must exist after dry-run open"
-    );
-}
-
-/// `burn state reset --force` actually wipes; pair it with `--json` so
-/// we can assert on the structured envelope without depending on the
-/// human-readable format.
-#[test]
-fn state_reset_force_emits_executed_envelope() {
-    let home = tempfile::TempDir::new().expect("tmp RELAYBURN_HOME");
+    assert_ledger_counts(home.path(), 1, 1, 1);
 
     let output = burn()
         .args(["--json", "state", "reset", "--force"])
         .env("RELAYBURN_HOME", home.path())
         .env("HOME", home.path())
-        .env("NO_COLOR", "1")
         .assert()
-        .success()
-        .get_output()
-        .clone();
-
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-    let value: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("--json output is valid JSON");
-    assert_eq!(value["executed"], serde_json::Value::Bool(true));
-    assert_eq!(value["rowsDropped"], serde_json::Value::from(0));
-    assert_eq!(value["stampsDropped"], serde_json::Value::from(0));
-    assert_eq!(value["contentRowsDropped"], serde_json::Value::from(0));
-    assert!(
-        value.get("reingest").is_none(),
-        "no `reingest` key without --reingest"
-    );
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(value["executed"], true);
+    assert_eq!(value["rowsDropped"], 1);
+    assert_eq!(value["stampsDropped"], 1);
+    assert_eq!(value["contentRowsDropped"], 1);
+    assert!(value.get("reingest").is_none());
+    assert_ledger_counts(home.path(), 0, 0, 0);
 }
 
 /// `--reingest` requires `--force`. Clap should reject the lone flag at
@@ -715,7 +627,8 @@ fn state_reset_reingest_requires_force() {
     burn()
         .args(["state", "reset", "--reingest"])
         .assert()
-        .failure();
+        .code(2)
+        .stderr(predicate::str::contains("--force"));
 }
 
 /// `burn sessions` is a parent verb that requires a nested subcommand;
@@ -724,7 +637,11 @@ fn state_reset_reingest_requires_force() {
 /// silent no-op default.
 #[test]
 fn sessions_without_subcommand_fails() {
-    burn().arg("sessions").assert().failure();
+    burn()
+        .arg("sessions")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("Usage: burn sessions"));
 }
 
 /// `burn sessions list` against an empty isolated ledger should open
@@ -777,30 +694,19 @@ fn sessions_list_json_envelope_shape() {
     assert_eq!(value["filters"]["since"], serde_json::Value::from("7d"));
 }
 
-/// `burn state rebuild classify` collapses onto the shared
-/// `rebuild_derivable` transaction every other target uses. Against an
-/// empty ledger this should open cleanly, drop zero rows, and exit 0;
-/// `--json` carries the envelope shape so callers can structure-match
-/// without depending on the human-readable form.
 #[test]
-fn state_rebuild_classify_emits_drop_envelope() {
-    let home = tempfile::TempDir::new().expect("tmp RELAYBURN_HOME");
-
+fn state_rebuild_drops_derived_rows_and_preserves_stamps() {
+    let home = seeded_ledger();
     let output = burn()
         .args(["--json", "state", "rebuild", "classify"])
         .env("RELAYBURN_HOME", home.path())
         .env("HOME", home.path())
-        .env("NO_COLOR", "1")
         .assert()
-        .success()
-        .get_output()
-        .clone();
-
-    let stdout = String::from_utf8(output.stdout).expect("utf-8 stdout");
-    let value: serde_json::Value =
-        serde_json::from_str(stdout.trim()).expect("--json output is valid JSON");
-    assert_eq!(value["rowsDropped"], serde_json::Value::from(0));
-    assert_eq!(value["contentRowsDropped"], serde_json::Value::from(0));
+        .success();
+    let value: serde_json::Value = serde_json::from_slice(&output.get_output().stdout).unwrap();
+    assert_eq!(value["rowsDropped"], 1);
+    assert_eq!(value["contentRowsDropped"], 1);
+    assert_ledger_counts(home.path(), 0, 1, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -813,7 +719,11 @@ fn state_rebuild_classify_emits_drop_envelope() {
 /// silent no-op default.
 #[test]
 fn stamps_without_subcommand_fails() {
-    burn().arg("stamps").assert().failure();
+    burn()
+        .arg("stamps")
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("Usage: burn stamps"));
 }
 
 /// `burn stamps export` against an empty isolated ledger should open
@@ -864,21 +774,23 @@ fn stamps_export_to_file_against_empty_ledger() {
     );
 }
 
-/// `burn stamps export --json` against an empty ledger should still only
-/// emit JSONL on stdout (--json is not yet implemented for this verb,
-/// but the command should still succeed).
 #[test]
-fn stamps_export_json_flag_succeeds() {
-    let home = tempfile::TempDir::new().expect("tmp RELAYBURN_HOME");
-
-    burn()
+fn stamps_export_with_json_flag_still_streams_jsonl() {
+    let home = seeded_ledger();
+    let output = burn()
         .args(["--json", "stamps", "export"])
         .env("RELAYBURN_HOME", home.path())
         .env("HOME", home.path())
-        .env("NO_COLOR", "1")
         .assert()
         .success()
-        .stdout("");
+        .stderr("");
+    let stdout = std::str::from_utf8(&output.get_output().stdout).unwrap();
+    assert!(stdout.ends_with('\n'));
+    assert_eq!(stdout.lines().count(), 1);
+    let row: serde_json::Value = serde_json::from_str(stdout).unwrap();
+    assert_eq!(row["kind"], "stamp");
+    assert_eq!(row["selector"]["sessionId"], "stale-session");
+    assert_eq!(row["enrichment"]["role"], "review");
 }
 
 /// `burn ingest` (one-shot) must always emit the canonical summary

@@ -27,8 +27,9 @@ test('HOME is the sealed tripwire file', () => {
 test('verbs called without explicit homes fail at the tripwire', async (t) => {
   const sdk = await loadNapiSdk(t);
   if (!sdk) return;
-  await assert.rejects(sdk.ingest({}), LOUD);
-  await assert.rejects(sdk.summary({}), LOUD);
+  // Async ingest uses N-API's generic code. Synchronous verbs preserve Burn codes.
+  await assert.rejects(sdk.ingest({}), { code: 'GenericFailure', message: LOUD });
+  await assert.rejects(sdk.summary({}), { code: sdk.BurnErrorCode.Sdk, message: LOUD });
 });
 
 test('store-relocating names are matched case-insensitively', () => {

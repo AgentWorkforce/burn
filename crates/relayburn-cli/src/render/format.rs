@@ -9,8 +9,7 @@
 //! - [`format_uint`] — `toLocaleString('en-US')` thousands-separator output.
 //! - [`format_tokens`] — collapse 1k+ values to `<n>.<d>k`.
 //! - [`render_table`] — pad-end columns separated by `"  "` (two spaces),
-//!   `trim_end` each row, `\n`-joined. NOT the comfy-table preset; this
-//!   is the spartan layout the TS CLI snapshots assume.
+//!   trim trailing spaces and join rows with newlines.
 
 /// `formatUsd` from `packages/cli/src/format.ts`. Three rate tiers:
 /// - `0`           → `$0.00`
@@ -82,10 +81,8 @@ pub fn format_tokens(tokens: u64) -> String {
 /// the max width seen in that column; columns are joined with two spaces;
 /// trailing whitespace is trimmed per row. The first row is the header.
 ///
-/// The cell length is measured as the number of `char`s (Unicode code
-/// points), not bytes — same as JS `String.prototype.length` (UTF-16 code
-/// units), which for the CLI's actual output is equivalent. Multi-byte
-/// glyphs like `—` (U+2014) count as 1.
+/// Padding counts Unicode scalar values, so multi-byte characters such
+/// as the em dash count as one.
 pub fn render_table(rows: &[Vec<String>]) -> String {
     if rows.is_empty() {
         return String::new();
@@ -231,10 +228,13 @@ mod tests {
     }
 
     #[test]
-    fn render_table_handles_em_dash_as_single_char_width() {
-        let rendered = render_table(&[vec!["k".into(), "v".into()], vec!["x".into(), "—".into()]]);
-        // `—` (U+2014) is one codepoint; column width should be 1.
-        assert_eq!(rendered, "k  v\nx  —");
+    fn render_table_pads_unicode_columns_by_character_count() {
+        let rendered = render_table(&[
+            vec!["abc".into(), "header".into()],
+            vec!["—".into(), "日本語".into()],
+            vec!["🔥".into(), "12".into()],
+        ]);
+        assert_eq!(rendered, "abc  header\n—    日本語\n🔥    12");
     }
 
     #[test]
