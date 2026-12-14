@@ -132,8 +132,7 @@ fn cursor_preserves_untimed_messages_and_only_prices_actual_usage() {
         FidelityClass::UsageOnly
     );
     assert!(
-        !edit
-            .fidelity
+        edit.fidelity
             .as_ref()
             .unwrap()
             .coverage

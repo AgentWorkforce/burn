@@ -4,7 +4,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ## [Unreleased]
 
-5.0.0: burn reads every session through relayhistory (`ai-hist` 0.49) and no longer parses harness logs. See `docs/migrating-to-5.md`.
+5.0.0: burn reads every session through relayhistory (`ai-hist` 0.65) and no longer parses harness logs. See `docs/migrating-to-5.md`.
 
 ### Documentation
 
@@ -32,6 +32,7 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 ### Fixed
 
+- Upgraded `ai-hist` from `0.49` to `0.65`, adding OpenCode 2 (`session_v2`/`session_message`) SQLite ingestion, Cursor chat/editor/subagent support, and compressed `.jsonl.zst` Codex rollout coverage.
 - A failed legacy ledger import preserves the existing SQLite rows and ingest position. Replaying the same file keeps a single copy of each imported stamp.
 - Message ranges on stamps stay within the matching session. Missing or ambiguous bounds no longer tag unrelated turns.
 - Sessions with matching timestamps and token counts retain their own turns. The next ingest checks older ledgers for requests with missing turns and recovers them when the source is still available.

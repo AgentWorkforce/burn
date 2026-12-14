@@ -4,6 +4,8 @@ All notable changes to `relayburn`.
 
 ## [Unreleased]
 
+- Upgraded `ai-hist` to `0.65` for OpenCode 2 SQLite (`session_v2`), Cursor chat/editor/subagent coverage, and compressed `.jsonl.zst` Codex rollouts.
+
 - The quickstart now imports sessions with `burn summary --ingest` before checking for costly patterns.
 - Reading an incomplete legacy snapshot preserves the ledger. Replaying imported stamps avoids duplicate entries and respects message ranges.
 - `burn ingest` preserves independent turns with matching usage and checks older ledgers for missing turns.
