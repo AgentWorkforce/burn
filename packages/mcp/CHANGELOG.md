@@ -4,7 +4,6 @@ All notable changes to `@relayburn/mcp`.
 
 ## [Unreleased]
 
-- Removed duplicate configuration tests. The remaining checks cover the stdio command, session ID, and custom binary path.
 - Documented a working stdio server and which tools ship in the Node package and CLI server.
 - `burn__sessionCost` and `burn__fingerprint` reject invalid filters before looking up the default session or querying the entire ledger.
 - `burn__summary` reports unpriced turns, their models and the counts for each stop reason.

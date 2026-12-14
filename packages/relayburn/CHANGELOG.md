@@ -4,7 +4,6 @@ All notable changes to `relayburn`.
 
 ## [Unreleased]
 
-- CLI tests now verify which records survive a dry run, reset, and rebuild. Removed the unused table renderer and its dependency.
 - Upgraded `ai-hist` to `0.65` for OpenCode 2 SQLite (`session_v2`), Cursor chat/editor/subagent coverage, and compressed `.jsonl.zst` Codex rollouts.
 
 - The quickstart now imports sessions with `burn summary --ingest` before checking for costly patterns.

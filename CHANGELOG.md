@@ -6,10 +6,6 @@ Cross-package release notes for relayburn. Package changelogs contain package-le
 
 5.0.0: burn reads every session through relayhistory (`ai-hist` 0.65) and no longer parses harness logs. See `docs/migrating-to-5.md`.
 
-### Testing
-
-- Removed redundant tests and the unused CLI table renderer. Regression tests now check persisted ledger changes, subagent placement, and the values returned by the native Node SDK.
-
 ### Documentation
 
 - Updated the quickstart to import history before reporting and separated stable, preview, and source-only features in the guide.
