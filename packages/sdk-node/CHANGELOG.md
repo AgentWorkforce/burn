@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Upgraded `ai-hist` to `0.65` for OpenCode 2 SQLite (`session_v2`), Cursor chat/editor/subagent coverage, and compressed `.jsonl.zst` Codex rollouts.
+
 - Added runnable examples for reporting costs by model and measuring one transcript without a ledger.
 - `summary()` now reports `unpricedTurns`, names any `unpricedModels` and includes all nine stop-reason counts.
 - CommonJS users can call `priceUsage()` and `writeStamp()` through the same SDK implementation as ES module users.

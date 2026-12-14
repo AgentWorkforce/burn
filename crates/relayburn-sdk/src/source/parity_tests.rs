@@ -406,3 +406,58 @@ fn project_resolution_reads_the_staged_cwd() {
         .iter()
         .all(|k| k == "github.com/example/staged"));
 }
+
+/// OpenCode 2 (`session_v2` + `session_message`) databases without legacy V1
+/// `session`/`message`/`part` tables sync and map through `ai-hist` >= 0.65
+/// without failing with `no such table: session`.
+#[test]
+fn opencode_v2_db_sessions_ingest_and_map() {
+    let home = tempfile::tempdir().unwrap();
+    let cwd = home.path().join("project");
+    std::fs::create_dir_all(&cwd).unwrap();
+    let db_path = home.path().join(".local/share/opencode/opencode.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE session_v2 (
+             id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT,
+             title TEXT, time_created INTEGER, time_updated INTEGER
+         );
+         CREATE TABLE session_message (
+             id TEXT PRIMARY KEY, session_id TEXT, type TEXT,
+             seq INTEGER, time_created INTEGER, time_updated INTEGER, data TEXT
+         );",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO session_v2 VALUES ('ses_v2_burn', NULL, ?1, 'OpenCode v2', 1776643200000, 1776643210000)",
+        [cwd.to_string_lossy().as_ref()],
+    )
+    .unwrap();
+    db.execute_batch(
+        "INSERT INTO session_message VALUES (
+             'msg_v2_u1', 'ses_v2_burn', 'user', 1, 1776643200000, 1776643200000,
+             '{\"time\":{\"created\":1776643200000},\"content\":[{\"type\":\"text\",\"text\":\"check v2\"}]}'
+         );
+         INSERT INTO session_message VALUES (
+             'msg_v2_a1', 'ses_v2_burn', 'assistant', 2, 1776643210000, 1776643210000,
+             '{\"time\":{\"created\":1776643210000},\"providerID\":\"anthropic\",\"modelID\":\"claude-sonnet-4-5\",\"parentID\":\"msg_v2_u1\",\"tokens\":{\"input\":120,\"output\":45,\"reasoning\":0,\"cache\":{\"read\":10,\"write\":0}},\"content\":[{\"type\":\"text\",\"text\":\"part one\"},{\"type\":\"text\",\"text\":\"part two\"}]}'
+         );",
+    )
+    .unwrap();
+    drop(db);
+
+    let staged = Staged {
+        prefix: "opencode-v2".to_string(),
+        home,
+        cwd,
+    };
+    let all = mapped(&staged);
+    let session = all
+        .get("opencode-v2-ses_v2_burn")
+        .expect("OpenCode v2 session must ingest and map");
+    let turns = session["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["usage"]["input"], 120);
+    assert_eq!(turns[0]["usage"]["output"], 45);
+}
