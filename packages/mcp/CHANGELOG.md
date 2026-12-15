@@ -1,109 +1,43 @@
 # Changelog
 
-All notable changes to `@relayburn/mcp`.
+Node tools in `@relayburn/mcp`. The [CLI server](https://github.com/AgentWorkforce/burn/blob/main/packages/relayburn/CHANGELOG.md) ships separately. Versions with no user-facing changes are omitted.
 
 ## [Unreleased]
 
-- Documented a working stdio server and which tools ship in the Node package and CLI server.
-- `burn__sessionCost` and `burn__fingerprint` reject invalid filters before looking up the default session or querying the entire ledger.
-- `burn__summary` reports unpriced turns, their models and the counts for each stop reason.
-- `burn__hotspots` supports `groupBy: "project"`. `burn__compare` accepts `per` to count requests or task turns. Token totals count reasoning inside output once.
-- `burn__analyzeSession` output includes the `reasoning` section and its reasoning-effort findings.
-- `burn__analyzeSession` bills Claude Code subagent turns with their session and reports per-subagent tokens and cost in `subagents`.
-- Added `burn__summary`, `burn__hotspots`, `burn__overhead`,
-  `burn__overheadTrim`, and `burn__compare` tool factories, exposing the
-  current `@relayburn/sdk` read surface through validated MCP inputs; each
-  result carries `ledgerFreshness` like the existing read tools.
+- `burn__sessionCost` and `burn__fingerprint` reject invalid filters before falling back to the default session or the entire ledger.
+- `burn__summary` reports unpriced turns, missing model prices and counts by stop reason. Token totals count reasoning included in output once.
+- `burn__hotspots` accepts `groupBy: "project"`. Use `per: "turn"` in `burn__compare` to count Codex tasks. The default counts model requests.
+
+## [5.0.0-next.0] - 2026-12-06
+
+- Register five more read-only tools with `createSummaryTool()`, `createHotspotsTool()`, `createOverheadTool()`, `createOverheadTrimTool()` and `createCompareTool()`. Each response includes `ledgerFreshness`.
+- Session costs include Claude Code subagents. Codex subagent threads remain separate sessions.
 
 ## [4.1.0] - 2026-09-20
 
-- Package tests compile TypeScript before running, so `pnpm run test` executes the MCP suite on a clean checkout.
-- Read-tool responses now include `ledgerFreshness` with the ledger's last-write timestamp, threshold, and stale flag.
-- Cost output recognizes Claude 5 and GPT-5.6 models, prefers first-party tariffs, and applies long-context price tiers.
-
-## [4.0.0] - 2026-06-23
-
-- `compare` / `summary` tool output reflects the SDK's canonical compare-cost rounding (`toFixed` semantics; ties shift by one in the last digit) and a stable, deterministic fidelity-summary key order.
+- `burn__sessionCost` and `burn__fingerprint` responses include `ledgerFreshness` with the last write time, threshold and stale flag.
+- Session costs recognize Claude 5, GPT-5.6 and long-context rates.
 
 ## [3.0.0] - 2026-05-26
 
-### Added
-
-- `createFingerprintTool()` factory + `burn__fingerprint` tool wrapping the
-  SDK's new fingerprint primitive (`{count}:{maxMtimeUnix}:{totalBytes}`).
-  Accepts optional `sessionId` / `project` to scope, mutually exclusive. (#440)
-
-## [2.4.0] - 2026-05-08
-
-### Changed
-
-- Remove legacy TypeScript 1.x packages (#383)
+- `createFingerprintTool()` exposes `burn__fingerprint` for ledger change detection. Pass either `sessionId` or `project` to narrow the scope.
 
 ## [2.0.0] - 2026-05-07
 
-### Changed
-
-- Drop `@relayburn/{reader, ledger, analyze}` from MCP entirely; `@relayburn/sdk` is now the only `@relayburn/*` package edge.
-
-## [1.9.0] - 2026-05-03
-
-### Changed
-
-- `burn__sessionCost` is now a thin wrapper over `@relayburn/sdk`'s new `sessionCost()` function. The wire shape is unchanged (`sessionId`, `totalUSD`, `totalTokens`, `turnCount`, `models`, `note?`); the cost computation, archive-with-fallback strategy, and pricing snapshot all live in the SDK now, eliminating the duplicate query path that previously lived inside the MCP tool.
-- `@relayburn/mcp` now depends on `@relayburn/sdk`. The package's role going forward is "MCP-shaped wrapper over the SDK's query surface" — new tools should call SDK functions rather than re-implementing computation against `@relayburn/analyze` / `@relayburn/ledger`.
-
-## [1.6.2] - 2026-05-02
-
-### Changed
-
-- Bump package versions to 1.6.1
+- Session cost queries use the native SDK’s SQLite ledger. The default directory moves to `~/.agentworkforce/burn`. Set `RELAYBURN_HOME` to override it.
 
 ## [1.5.0] - 2026-05-02
 
-### Removed
-
-- Removed the `burn__currentBlock` quota forecast tool; MCP now exposes session cost lookup only.
-
-## [1.2.1] - 2026-04-30
-
-### Changed
-
-- Remove issue refs and tidy comments
-
-## [1.0.0] - 2026-04-29
-
-### Fixed
-
-- Fix budget command references
-
-## [0.43.0] - 2026-04-29
-
-### Changed
-
-- Tighten changelog entries
-
-## [0.33.0] - 2026-04-27
-
-### Dependencies
-
-- Version sync only. No package behavior changed.
+- Removed `burn__currentBlock` and its quota forecast. `burn__sessionCost` remains available.
 
 ## [0.30.0] - 2026-04-27
 
-### Changed
-
-- `burn__sessionCost` and `burn__currentBlock` now read from `archive.sqlite` by default, build the archive before each query, and fall back to the JSONL ledger on archive failure.
+- Cost and quota queries use the local archive and fall back to the JSONL ledger if the archive is unavailable.
 
 ## [0.18.0] - 2026-04-26
 
-### Fixed
+- Session cost queries stop double-billing Codex reasoning included in output and honor separate reasoning prices where available.
 
-- Fixed reasoning-token pricing in MCP tool responses.
+## [0.11.0] - 2026-04-25
 
-## [0.13.1] - 2026-04-25
-
-### Added
-
-- Initial release with a read-only stdio MCP server.
-- Added `startStdioServer()` and `buildMcpConfig()`.
-- Added `burn__sessionCost` and `burn__currentBlock` tools.
+- Start a read-only stdio server with `startStdioServer()` and generate client configuration with `buildMcpConfig()`. Agents can query session costs with `burn__sessionCost` and quota forecasts with `burn__currentBlock`.

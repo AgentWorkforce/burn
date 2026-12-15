@@ -1,150 +1,116 @@
-# @relayburn/sdk
+# Changelog
+
+Public API and behavior changes in `@relayburn/sdk`. Versions with no user-facing changes are omitted.
 
 ## [Unreleased]
 
-- Upgraded `ai-hist` to `0.65` for OpenCode 2 SQLite (`session_v2`), Cursor chat/editor/subagent coverage, and compressed `.jsonl.zst` Codex rollouts.
+- `ingest()`, `measureSession()` and `analyzeSession()` support Cursor and Grok CLI. Burn also imports OpenCode 2 SQLite sessions. Missing usage leaves cost unknown.
+- `summaryReport()` and `summaryTimeseries()` group by project or harness and report requests, turn records and cost per request. Use `per: "turn"` for Codex tasks in grouped summaries and `compare()`. `hotspots()` accepts `groupBy: "project"`.
+- `summary()` returns `unpricedTurns`, `unpricedModels` and counts for all nine stop reasons. Summary reports honor `mode.byProvider` and `mode.sessionId`. `sessionCost()` returns `sessionId: null` when no session is supplied.
+- CommonJS exports `priceUsage()` and `writeStamp()`. Both module formats reject `compare()` values of `minSample` outside the integer range 0 to 4,294,967,295.
+- Totals count reasoning included in output once. Codex long-context rates apply per request. OpenRouter, Together, Replicate and Groq routes can use the underlying model price when no route price exists.
+- Search snippets escape literal ampersands and angle brackets before marking matches with `<b>`.
+- The first ledger open indexes message IDs. The next import recovers missing turns and corrects project attribution where history is available. Replayed stamps no longer duplicate entries or apply ambiguous message ranges.
 
-- Added runnable examples for reporting costs by model and measuring one transcript without a ledger.
-- `summary()` now reports `unpricedTurns`, names any `unpricedModels` and includes all nine stop-reason counts.
-- CommonJS users can call `priceUsage()` and `writeStamp()` through the same SDK implementation as ES module users.
-- `compare()` rejects fractional, negative and out-of-range `minSample` values before conversion to an unsigned 32-bit integer.
-- `sessionCost()` returns `sessionId: null` when no session was supplied.
-- Summary reports honor `mode.byProvider` and `mode.sessionId` with the documented camelCase spelling.
-- Cursor and Grok CLI are supported harnesses for ingestion, stamps and analysis. Context-only Grok data remains unpriced.
-- `summaryReport` and `summaryTimeseries` support project and harness grouping. Grouped reports include request counts, turn records and cost per request. `compare` accepts a counting unit and `hotspots` can group by project.
-- Summary and session token totals count reasoning inside output once. Router prefixes resolve qualified and bare model prices. Search snippets escape source ampersands and angle brackets before marking matches.
-- **Breaking:** `ingest()` syncs the relayhistory store and appends what changed; it takes `{ ledgerHome, storeDbPath, home }` (store database and provider home) and drops the ignored `sessionId` / `harness` fields.
-- `ingest()` bills Claude Code subagent turns with the session that spawned them and reads OpenCode's SQLite store.
-- `priceUsage({ requests, pricingPath? })` prices already-counted usage with burn's tariffs and returns `burn.usage-prices.v1` (typed `UsagePrices`); an unknown cost is `costUsdMicros: null`, `source` is required (nullable) and a misspelled counter is rejected.
-- `analyzeSession({ harness, sessionId | path })` returns the ledger-less `burn.session-analysis.v1` diagnosis of one session, typed as `SessionAnalysis`.
-- `SessionAnalysis.reasoning` breaks a session's turns, tokens, reasoning tokens and cost down per recorded reasoning effort, with the turns where effort changed.
-- `measureSession()` reads sessions through relayhistory; an OpenCode input outside its `storage/session/<scope>/` tree is rejected with the expected layout.
-- `analyzeSession()` and `measureSession()` bill Claude Code subagent turns with the session that spawned them; `SubagentTreeNode` adds `selfTokens` / `cumulativeTokens`, and its costs are `null` when unpriced.
-- `analyzeSession()` and `measureSession()` return every counter their types declare `number | bigint` as `BigInt` when it crosses 2^53: subagent tree turns and tokens, flow `subagents`, stop-reason counts, and `unpricedTurns`.
-- `analyzeSession({ harness: 'codex', sessionId })` finds a Codex subagent thread in a store that has not synced it yet.
-- `overhead()` and `overheadTrim()` discover active instruction chains with configurable harness homes, label files by scope, and carry scope into trim recommendations.
-- `summary()` now returns context tokens per normalized generated-output token (including reasoning) plus p50/p95/max context sizes for the ten highest-ratio sessions. Context is input + cache-read + cache-creation tokens.
-- `hotspots()` accepts `contextOutputRatioThreshold` and `contextOutputMinTokens` for the new cost-independent finding (defaults: 382:1 inclusive and 1M context tokens).
-- `contextDelta()` accepts `project` and ISO-timestamp or relative `since` values; invalid `since` values reject with an error.
-- Added `summaryReport()`, `summaryTimeseries()`, and `capabilities()` APIs for the SDK-owned versioned summary report contract.
+## [5.0.0-next.0] - 2026-12-06
+
+### Migrating from 4.x
+
+- **Breaking change.** `ingest()` syncs local history through relayhistory. Pass `{ ledgerHome, storeDbPath, home }` and remove the unused `sessionId` and `harness` fields. The first sync reconciles existing turns and can take several minutes.
+- Imports include GitHub Copilot CLI journals, OpenCode SQLite sessions and archived or compressed Codex threads. Claude Code totals include nested subagents. Codex subagents have separate sessions.
+- Codex reports count model requests, including usage from interrupted tasks. Comparison sample thresholds still count records. Copied parent history in Codex forks no longer inflates cost.
+- `measureSession()` requires OpenCode JSON metadata to remain in its `storage/session/<scope>/` tree.
+
+### Analysis and pricing
+
+- `analyzeSession()` returns a `burn.session-analysis.v1` report for a session ID or transcript path without a ledger. It includes evidence for findings, reasoning effort changes and a subagent tree with individual and cumulative token counts. Unknown costs are `null`.
+- `measureSession()` and `analyzeSession()` preserve large counters as `bigint` beyond JavaScript’s safe integer range.
+- ES module users can call `priceUsage({ requests, pricingPath })` to price existing token counts. Each request must include `source`, which may be `null`. The `burn.usage-prices.v1` result uses `costUsdMicros: null` for unknown costs.
+- Claude one-hour cache writes use twice the input price unless the tariff sets a specific rate. Measured zero usage costs $0 even for an unknown model.
+
+### Reports
+
+- `summaryReport()` and `summaryTimeseries()` return versioned reports with an inclusive `until` bound. Use `capabilities()` to discover supported features.
+- `summary()` reports context tokens per generated output token and the median, 95th percentile and maximum context size for the ten highest-ratio sessions.
+- `hotspots()` can flag excessive context without pricing data. The defaults are `contextOutputRatioThreshold: 382` and `contextOutputMinTokens: 1000000`.
+- `overhead()` and `overheadTrim()` identify user, ancestor and project instructions. `contextDelta()` accepts `project` and a relative or ISO `since` value. Invalid ranges reject the call.
 
 ## [4.1.0] - 2026-09-20
 
-- `measureSession({ harness, inputPath })` returns `burn.session-metrics.v1` for one exact session without discovery or a ledger; OpenCode accepts its selected metadata file within the complete per-session storage tree and incomplete inputs fail closed.
-- `turnSpanTree()`, `sessionSpanTrees()`, `flowGraph()`, and `contextDelta()` expose the matching Rust SDK verbs; token counters in their JSON output promote through BigInt.
-- `ledgerFreshness()` exposes the ledger's last-write timestamp, configured threshold, and stale flag for Node and MCP presenters.
-- Local napi builds load ahead of installed platform packages, so development and conformance tests use the current checkout's native binding.
-- Cost calculations recognize Claude 5 and GPT-5.6 models, prefer first-party tariffs, and apply long-context price tiers.
-- `hotspots()` findings identify unknown pricing and rank unpriced sessions by token volume instead of $0.00.
+- `measureSession({ harness, inputPath })` returns `burn.session-metrics.v1` for one Claude Code, Codex or OpenCode session without a ledger. Incomplete inputs fail.
+- `turnSpanTree()`, `sessionSpanTrees()`, `flowGraph()` and `contextDelta()` expose individual requests, subagent paths and context growth.
+- `ledgerFreshness()` returns the last write time, staleness threshold and stale flag.
+- Reports recognize Claude 5, GPT-5.6 and long-context pricing. Hotspots identify unknown costs and rank unpriced sessions by tokens.
 
 ## [4.0.0] - 2026-06-23
 
-- `compare()` cost figures now use canonical decimal rounding (`toFixed` semantics) instead of float-multiply rounding, so cells/totals can shift by one in the last reported digit at exact ties.
-- Fidelity summaries (`byClass` / `byGranularity` / `missingCoverage`) now have a stable key order instead of a randomized per-call order, so results are reproducible.
+- `compare()` rounds costs consistently at decimal ties. Fidelity summaries return keys in a stable order.
 
-## [3.2.2] - 2026-06-10
+## [3.2.1] - 2026-06-09
 
-### Changed
-
-- Sdk/summary: surface unpriced turns instead of silently reporting them as $0 (#474)
+- Cost reports recognize Claude Fable 5.
 
 ## [3.2.0] - 2026-06-03
 
-### Fixed
-
-- `hotspots({ groupBy: "findings" })` now returns the exported findings result instead of rejecting the option.
+- `hotspots({ groupBy: "findings" })` now returns findings.
 
 ## [3.1.2] - 2026-06-03
 
-### Changed
+- `ingest()` finishes faster when source history has not changed.
 
-- `ingest()` returns immediately with `{ ingested: 0 }` when nothing upstream has changed, avoiding the ~0.7s cursor load + per-file scan.
+## [3.1.1] - 2026-05-31
+
+- Cost reports recognize Claude Opus 4.8.
 
 ## [3.0.0] - 2026-05-26
 
-### Added
-
-- `fingerprint({ session?, project?, ledgerHome? })` returns a
-  `{count}:{maxMtimeUnix}:{totalBytes}` polling primitive over `turns`.
-  Sub-millisecond per session-scope call; suitable for "did anything
-  change" gates without re-querying or re-ingesting. (#440)
+- `fingerprint()` returns `count:maxMtimeUnix:totalBytes` for change detection. Pass `session` or `project` to limit the scope.
 
 ## [2.10.0] - 2026-05-24
 
-### Added
-
-- `hotspots()` attribution result carries a new `mcpServers` field —
-  per-server rollup of `mcp__<server>__<tool>` tool calls with summed
-  cost/tokens/ride-turns and top representative tool basenames. (#424)
+- `hotspots()` returns `mcpServers` with costs, tokens and frequently used tools grouped by server.
 
 ## [2.9.0] - 2026-05-21
 
-### Added
+- ES module users can call `writeStamp()` with a known `sessionId` or `messageId` to attach tags directly.
 
-- `writeStamp({ sessionId | messageId, enrichment, ts?, ledgerHome? })` writes
-  a stamp by exact selector — companion to `writePendingStamp` for launchers
-  that preallocate the session id (Claude `--session-id`).
+## [2.8.6] - 2026-05-12
+
+- `since` filters respect ISO time zone offsets and include matching turns in the cutoff second.
 
 ## [2.5.0] - 2026-05-08
 
-### Added
-
-- `hotspots()` options now accept `workflow` (folded `workflowId` enrichment
-  filter) and `provider` (case-insensitive provider allow-list) — same shape
-  the `compare()` options expose.
+- `hotspots()` accepts `workflow` and `provider` filters.
 
 ## [2.4.0] - 2026-05-08
 
-### Breaking Changes
-
-- Removed the `onLog` option from `summary`, `sessionCost`, `overhead`, `overheadTrim`, `hotspots`, and `compare` option types. The 2.x stack is SQLite-native and has no archive-fallback path to surface, so the callback was already a no-op at the napi boundary. (#374)
-
-### Added
-
-- Exported `writePendingStamp()` so Node launchers can write generic
-  enrichment tags before spawning Claude, Codex, or OpenCode directly.
-- `summary()` options now accept `tags` and `groupByTag` for generic
-  enrichment filtering and cost/token grouping.
-- Exported `computeCompareExcluded()` from the Node facade for callers that
-  need the same fidelity-exclusion breakdown used by `compare()`.
-
-### Changed
-
-- Replaced the TypeScript 1.x deep-conformance test with native 2.x smoke
-  coverage against the committed fixture ledger.
-
-### Fixed
-
-- `search()` now accepts a numeric `limit` in the Node facade and normalizes it
-  before calling the napi-rs binding.
+- **Breaking type change.** Remove the unused `onLog` option from read calls.
+- Use `writePendingStamp()` before launching an agent. Filter or group `summary()` results with `tags` and `groupByTag`.
+- `computeCompareExcluded()` explains which turns a comparison excluded. `search()` accepts numeric limits.
 
 ## [2.1.0] - 2026-05-07
 
-### Added
-
-- `summary()` result now includes `replacementSavings` — a rollup of per-tool collapsed-call counts and tokens-saved estimates derived from `_meta`-annotated tool results. Omitted (field absent) when no replacement-tool calls exist in the queried window.
+- `summary()` includes `replacementSavings` when tools report combined calls and estimated token savings.
 
 ## [2.0.0] - 2026-05-07
 
-- Initial scaffolding: umbrella package layout (`@relayburn/sdk`) +
-  per-platform packages (`@relayburn/sdk-{darwin-arm64,darwin-x64,linux-arm64-gnu,linux-x64-gnu}`)
-  resolved via `optionalDependencies`, TS facade re-exporting the napi-rs
-  binding, conformance scaffold against the TS 1.x SDK, esbuild bundle
-  smoke test. (#247 part b)
-- Shape conformance with TS `@relayburn/sdk@1.x`: `Ledger.open()` returns
-  a `Promise<Ledger>` instance, `sessionCost()` emits `totalUSD`
-  (screaming USD), every read verb is `async` (`Promise<T>`),
-  `IngestOptions` is `{ sessionId, harness, ledgerHome }`, `top` and
-  `minSample` accept plain `number`, and `onLog` callbacks are accepted
-  on every read verb's options (silently dropped at the napi boundary
-  until the SDK wires fallback logging). Adds `search`, `exportLedger`,
-  `exportStamps`, `BurnErrorCode`, `OverheadFileKind`, and
-  `HotspotsGroupBy` as 2.x extensions over the 1.x surface. (#247 part c)
-- Umbrella facade now coerces napi-rs `BigInt` return values to `Number`
-  for safe-range integers (`[Number.MIN_SAFE_INTEGER,
-Number.MAX_SAFE_INTEGER]`), matching the TS 1.x runtime shape; values
-  outside that range stay `BigInt` to avoid silent precision loss.
-- Conformance suite is now wired into CI: `napi build` writes its outputs
-  (`.node`, `binding.cjs`, `binding.d.ts`) into `src/` so the generated
-  loader's local-file branch resolves; the suite was originally wired as a
-  deep-equality gate against TS `@relayburn/sdk@1.x`. (#247 part d)
+- Native binaries support macOS and glibc Linux on arm64 and x64. The default ledger moves to `~/.agentworkforce/burn`. Set `RELAYBURN_HOME` to override it.
+- `search()` finds ledger content. `exportLedger()` and `exportStamps()` export JSONL.
+- Counters within JavaScript’s safe integer range return as `number`. Larger values remain `bigint`.
+
+## [1.10.0] - 2026-05-03
+
+- `hotspots()` returns a discriminated union. Check `kind` before reading fields specific to a view.
+
+## [1.9.0] - 2026-05-03
+
+- `compare()` compares models by activity. `sessionCost()` totals one session. `overhead()` and `overheadTrim()` estimate instruction costs and potential savings.
+- `summary()` includes `turnCount`. Summary and overhead queries accept a relative range or ISO timestamp for `since`.
+
+## [1.7.0] - 2026-05-02
+
+- `hotspots()` adds findings for oversized output, unused tools and calls that could be combined.
+
+## [1.5.0] - 2026-05-02
+
+- Open a ledger with `Ledger.open()`, import history with `ingest()` and query usage with `summary()` and `hotspots()`.
