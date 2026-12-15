@@ -88,14 +88,6 @@ mod tests {
         }
     }
 
-    // Smoke test: the helper should accept anything `Serialize` and
-    // not panic. Real I/O assertions live in the integration smoke
-    // test under `tests/smoke.rs` which drives the binary end-to-end.
-    #[test]
-    fn render_json_accepts_arbitrary_serialize_input() {
-        assert!(render_json(&json!({ "ok": true, "rows": [1, 2, 3] })).is_ok());
-    }
-
     #[test]
     fn json_writer_preserves_broken_pipe_kind() {
         let err = write_json_pretty(&mut BrokenPipeWriter, &json!({ "ok": true }))

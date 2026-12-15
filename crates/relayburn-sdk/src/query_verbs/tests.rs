@@ -1,4 +1,4 @@
-use super::flow::{bucket_subagents_per_turn, schema_missing_as_empty};
+use super::flow::{bucket_subagents_per_turn, build_session_span_trees, schema_missing_as_empty};
 use super::summary::{
     aggregate_summary_relationship_stats, aggregate_summary_relationship_subagent_stats,
     attribute_summary_cost_to_tools, collect_summary_agent_session_tree,
@@ -190,9 +190,9 @@ fn normalize_since_relative_units_subtract_exact_seconds() {
         ("2w", 2 * 7 * 86_400),
         ("2m", 2 * 30 * 86_400),
     ] {
-        let before = system_now_secs() as i64;
+        let before = i64::try_from(system_now_secs()).unwrap();
         let v = normalize_since(Some(raw)).unwrap().unwrap();
-        let after = system_now_secs() as i64;
+        let after = i64::try_from(system_now_secs()).unwrap();
         let cutoff = crate::util::time::parse_iso_ms(&v).expect("iso cutoff") / 1_000;
         assert!(
             (before - secs_back..=after - secs_back).contains(&cutoff),
@@ -2698,27 +2698,19 @@ fn compute_summary_replacement_savings_none_when_no_replacement_tools() {
     assert!(result.replacement_savings.is_none());
 }
 
-/// Regression for the `since`-is-ignored bug: when `opts.since` is
-/// `Some`, sessions whose latest turn is older than the window must
-/// not appear in the deltas output. With a 1-second window and
-/// fixtures whose turns are dated 2026-04 (weeks in the past),
-/// every fixture session falls outside and the result is empty.
-/// Without the fix the SDK would walk every session, so this
-/// asserts the seed `query_turns(&since_scoped)` actually narrows.
 #[test]
 fn context_delta_since_filter_excludes_old_sessions() {
-    use crate::analyze::ContextDeltaOpts;
-    let (_dir, handle) = multi_session_handle();
-    let opts = ContextDeltaOpts {
-        since: Some("1h".into()),
-        ..ContextDeltaOpts::default()
-    };
-    let deltas = handle.context_delta(opts).expect("context_delta");
-    assert!(
-        deltas.is_empty(),
-        "since=1s must drop fixture sessions whose latest turn is weeks old; got {} deltas",
-        deltas.len(),
-    );
+    let (_dir, handle) = context_delta_filter_handle("/tmp/proj-alpha");
+    // Both sessions produce deltas. Only beta has a turn after the cutoff.
+    let deltas = handle
+        .context_delta(ContextDeltaOpts {
+            since: Some("2026-07-20T10:30:00Z".into()),
+            ..ContextDeltaOpts::default()
+        })
+        .expect("context_delta");
+    assert_eq!(deltas.len(), 1);
+    assert_eq!(deltas[0].turn_id, "beta-2");
+    assert_eq!(deltas[0].delta_tokens, 5_000);
 }
 
 fn context_delta_filter_handle(alpha_project: &str) -> (TempDir, LedgerHandle) {
@@ -3316,25 +3308,6 @@ fn fingerprint_options_rejects_session_and_project_together() {
     assert!(opts.scope().is_err());
 }
 
-/// Performance bench (skipped: no 100k-row fixture in this tree).
-/// Wired as a `#[ignore]` test so a future fixture can run it via
-/// `cargo test -- --ignored fingerprint_perf`. The target is <10 ms
-/// per call on a 100k-row ledger (#440).
-#[test]
-#[ignore = "requires 100k-row fixture; documents the <10ms perf target"]
-fn fingerprint_perf_target_under_10ms_on_100k_rows() {
-    let (_dir, handle) = fixture_handle();
-    let start = std::time::Instant::now();
-    for _ in 0..1_000 {
-        let _ = handle.fingerprint(FingerprintScope::AllSessions).unwrap();
-    }
-    let per_call = start.elapsed() / 1_000;
-    assert!(
-        per_call < std::time::Duration::from_millis(10),
-        "fingerprint per call {per_call:?} exceeds the 10ms #440 target"
-    );
-}
-
 // ----------------------------------------------------------------
 // Span tree integration tests (#430)
 // ----------------------------------------------------------------
@@ -3530,59 +3503,33 @@ fn bucket_subagents_paired_and_orphan_each_land_in_one_turn() {
     assert_eq!(turn1_agents.len(), 2);
 }
 
-/// Regression for the P1 finding: session-wide orphan subagents
-/// must NOT be duplicated into every turn's tree. The end-to-end
-/// proof is at the verb level — build trees for both turns and
-/// verify the orphan is a child of exactly one root.
-///
-/// This shape goes through `session_span_trees` (the bug site)
-/// rather than the helper directly, so we exercise the full
-/// orchestration path.
 #[test]
-fn session_span_trees_orphan_subagent_not_duplicated_across_turns() {
-    use crate::analyze::SpanKind;
+fn session_span_trees_attach_an_orphan_only_to_the_preceding_turn() {
+    use crate::analyze::{AttrValue, SpanKind};
 
-    let (_dir, handle) = fixture_handle();
-    // Both fixture turns have no Task tool_use ids matching the
-    // sidecar — synthesize the bucketing path directly with two
-    // turns and one orphan to confirm the per-turn placement.
-    let turns_view = vec![
+    let turns = [
         bucket_turn("m-1", "2026-04-23T00:00:00.000Z", &[]),
         bucket_turn("m-2", "2026-04-23T00:05:00.000Z", &[]),
     ];
-    let subagents = vec![bucket_subagent(
-        "lone-orphan",
-        None,
-        Some("2026-04-23T00:03:00.000Z"),
-    )];
-    let buckets = bucket_subagents_per_turn(&turns_view, &subagents);
-    let placements: usize = buckets.values().map(|v| v.len()).sum();
-    assert_eq!(placements, 1, "orphan placed exactly once");
-
-    // Sanity: the verb path runs cleanly against the fixture (no
-    // subagents in the fixture session, but the call mustn't
-    // duplicate anything either).
-    let trees = handle.session_span_trees("sess-a").expect("trees");
-    let orphan_subs_per_tree: Vec<usize> = trees
+    let orphan = bucket_subagent("lone-orphan", None, Some("2026-04-23T00:03:00.000Z"));
+    let trees = build_session_span_trees(&turns, vec![], vec![], &[orphan]);
+    assert_eq!(trees.len(), 2);
+    let placements: Vec<_> = trees
         .iter()
-        .map(|t| {
-            t.root
+        .flat_map(|tree| {
+            tree.root
                 .children
                 .iter()
-                .filter(|c| {
-                    c.kind == SpanKind::Subagent
-                        && matches!(
-                            c.attributes.get("unattached"),
-                            Some(crate::analyze::AttrValue::Bool(true))
-                        )
-                })
-                .count()
+                .filter(|node| node.kind == SpanKind::Subagent)
+                .map(|node| (tree.turn_id.as_str(), node))
         })
         .collect();
-    // Fixture has no subagents, so per-turn orphan counts are
-    // zero; the assertion catches the regression by failing if a
-    // future bug re-introduces orphan duplication.
-    assert!(orphan_subs_per_tree.iter().all(|n| *n == 0));
+    let [(turn, node)] = placements.as_slice() else {
+        panic!("expected exactly one subagent across both turns, got {placements:?}");
+    };
+    assert_eq!(*turn, "m-1");
+    assert_eq!(node.attributes["agent_id"], AttrValue::str("lone-orphan"));
+    assert_eq!(node.attributes["unattached"], AttrValue::Bool(true));
 }
 
 #[test]
@@ -3701,8 +3648,7 @@ mod fingerprint_bench {
     use crate::reader::{ToolCall, Usage};
 
     /// Manual: `cargo test -p relayburn-sdk --release --lib fingerprint_bench -- --ignored --nocapture`.
-    /// Builds a 100k-row in-memory ledger and times the all-sessions
-    /// fingerprint. Prints the per-call timing.
+    /// Measure both scopes on a temporary ledger with 1,000 turns per session.
     #[test]
     #[ignore = "100k-row bench; manual run only"]
     fn manual_perf_100k() {
@@ -3718,7 +3664,7 @@ mod fingerprint_bench {
                 session_id: format!("sess-{}", i % 100),
                 session_path: None,
                 message_id: format!("m-{i}"),
-                turn_index: (i % 1000) as u64,
+                turn_index: u64::from(i / 100),
                 request_count: None,
                 ts: format!("2026-04-{:02}T{:02}:00:00.000Z", 1 + (i / 24) % 28, i % 24),
                 model: "claude-sonnet-4-6".into(),
@@ -3747,7 +3693,14 @@ mod fingerprint_bench {
                 reasoning: None,
             });
         }
-        handle.raw_mut().append_turns(&turns).unwrap();
+        assert_eq!(handle.raw_mut().append_turns(&turns).unwrap(), 100_000);
+        for (scope, count) in [
+            (FingerprintScope::AllSessions, "100000"),
+            (FingerprintScope::Session("sess-1".into()), "1000"),
+        ] {
+            let fingerprint = handle.fingerprint(scope).unwrap();
+            assert_eq!(fingerprint.as_str().split(':').next(), Some(count));
+        }
 
         let iters = 100;
         let start = std::time::Instant::now();
@@ -3846,7 +3799,7 @@ fn parse_bucket_uses_minute_grammar_and_rejects_garbage() {
 
 #[test]
 fn iso_z_to_epoch_secs_roundtrips_with_formatter() {
-    for secs in [0_i64, 1_700_000_000, super::system_now_secs() as i64] {
+    for secs in [0_i64, 1_700_000_000, 2_147_483_648] {
         let iso = super::format_iso_z_ms(secs, 0);
         assert_eq!(
             super::iso_z_to_epoch_secs(&iso),
@@ -3883,7 +3836,7 @@ fn summary_timeseries_places_turns_in_buckets_and_sums_to_total() {
     // Two turns inside the last hour, ~9 minutes apart, so they land in
     // different 5-minute buckets. Timestamps are anchored to `now` so the
     // `--since 1h` window (which ends at `now`) actually contains them.
-    let now = super::system_now_secs() as i64;
+    let now = i64::try_from(super::system_now_secs()).unwrap();
     let ts_recent = super::format_iso_z_ms(now - 180, 0); // 3m ago
     let ts_older = super::format_iso_z_ms(now - 720, 0); // 12m ago
     let mut retired = bucket_test_turn("s1", "m1", &ts_recent, 1_000);
@@ -3974,7 +3927,7 @@ fn summary_timeseries_rejects_oversized_window() {
     // A turn ~24h ago with a 1s bucket would demand ~86k buckets (> MAX_BUCKETS),
     // which previously truncated the anchor and silently dropped older turns.
     // We now fail fast so per-bucket totals can't drift from the window total.
-    let now = super::system_now_secs() as i64;
+    let now = i64::try_from(super::system_now_secs()).unwrap();
     let ts_old = super::format_iso_z_ms(now - 86_400, 0);
     handle
         .raw_mut()
@@ -4280,7 +4233,7 @@ fn overhead_trim_counts_each_file_with_recommendations_once() {
     );
     assert_eq!(
         r.summary.files_with_recommendations,
-        files.len() as u64,
+        u64::try_from(files.len()).unwrap(),
         "{:#?}",
         r.summary
     );

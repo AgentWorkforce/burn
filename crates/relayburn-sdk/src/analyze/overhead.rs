@@ -475,10 +475,7 @@ mod tests {
         let cwd = root.join("sub");
         fs::create_dir_all(&cwd).unwrap();
         mark_git_root(&root);
-        write_fixture(
-            &root.join("AGENTS.md"),
-            &"a".repeat(DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES - 8),
-        );
+        write_fixture(&root.join("AGENTS.md"), &"a".repeat(32 * 1024 - 8));
         write_fixture(&cwd.join("AGENTS.md"), "12345678ignored-tail");
 
         let files = discover_fixture(home, &cwd);
@@ -500,7 +497,10 @@ mod tests {
             .unwrap();
         assert_eq!(uncapped.content_bytes, "12345678ignored-tail".len());
         let parsed = load_overhead_file((*uncapped).clone()).unwrap();
-        assert_eq!(parsed.parsed.bytes, "12345678ignored-tail".len() as u64);
+        assert_eq!(
+            parsed.parsed.bytes,
+            u64::try_from(uncapped.content_bytes).unwrap()
+        );
     }
 
     #[cfg(unix)]
@@ -509,11 +509,6 @@ mod tests {
         assert_eq!(OverheadFileScope::User.wire_str(), "user");
         assert_eq!(OverheadFileScope::Ancestor.wire_str(), "ancestor");
         assert_eq!(OverheadFileScope::Project.wire_str(), "project");
-    }
-
-    #[test]
-    fn codex_project_budget_is_the_32_kib_default() {
-        assert_eq!(DEFAULT_CODEX_PROJECT_DOC_MAX_BYTES, 32_768);
     }
 
     #[test]
@@ -660,7 +655,8 @@ mod tests {
         // Claude Code session attributes only to CLAUDE.md.
         assert_eq!(claude_attr.attribution.session_count, 1);
         assert_eq!(claude_attr.attribution.session_costs[0].session_id, "s-cc");
-        let expected_claude = (claude_md.tokens as f64 / 1_000_000.0) * 0.30;
+        let expected_claude =
+            (f64::from(u32::try_from(claude_md.tokens).unwrap()) / 1_000_000.0) * 0.30;
         assert!(
             (claude_attr.attribution.total_cost - expected_claude).abs() <= expected_claude * 0.10,
             "claude cost={} expected~{}",
@@ -670,7 +666,8 @@ mod tests {
 
         // Agents file attributes to two sessions (codex + opencode).
         assert_eq!(agents_attr.attribution.session_count, 2);
-        let expected_agents = 2.0 * (agents_md.tokens as f64 / 1_000_000.0) * 0.30;
+        let expected_agents =
+            2.0 * (f64::from(u32::try_from(agents_md.tokens).unwrap()) / 1_000_000.0) * 0.30;
         assert!(
             (agents_attr.attribution.total_cost - expected_agents).abs() <= expected_agents * 0.10,
             "agents cost={} expected~{}",

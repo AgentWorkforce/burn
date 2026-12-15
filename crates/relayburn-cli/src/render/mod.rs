@@ -1,6 +1,6 @@
 //! Shared rendering helpers for the CLI's read-path commands.
 //!
-//! - [`table`] — thin wrapper around `comfy-table` for tabular output.
+//! - [`format`] — numbers and tabular output.
 //! - [`json`] — `--json`-aware structured output writer.
 //! - [`error`] — typed-error → stderr / exit-code mapping (with a
 //!   JSON-mode envelope for `--json`).
@@ -22,5 +22,4 @@ pub mod pricing;
 pub mod progress;
 pub mod prompt;
 pub mod stdout;
-pub mod table;
 pub mod ux;
