@@ -1,6 +1,6 @@
 # Changelog
 
-Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs. Versions with no user-facing changes are omitted.
+Burn and Rust SDK release notes. Every published release is listed below, including maintenance and partial-package releases. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs.
 
 ## [Unreleased]
 
@@ -124,6 +124,14 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 - Claude imports recover usage from multi-block messages, associate late replies with the original prompt, count a slash command once and exclude background task notifications from user prompts.
 - Claude hooks import only the named transcript. One-shot and watch imports accept `--quiet`.
 
+## [2.10.2] - 2026-05-25
+
+- Internal refactor of pending-stamp JSON serialization and UUID generation. No user-facing changes.
+
+## [2.10.1] - 2026-05-24
+
+- Internal Rust SDK dead-code cleanup. No user-facing changes.
+
 ## [2.10.0] - 2026-05-24
 
 - `burn hotspots` and Node `hotspots()` group MCP tool costs and tokens by server in `mcpServers`.
@@ -145,6 +153,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - **Breaking Rust change.** Ingest functions are synchronous. Remove `.await` and use a blocking worker in async applications. The SDK also removed `run_ingest_tick`.
 
+## [2.8.4] - 2026-05-12
+
+- Session parsing and content hashing allocate less memory, and Claude session parsing now shares the incremental reader path.
+
 ## [2.8.3] - 2026-05-11
 
 - `burn compare` now applies `--provider`, `--workflow` and `--agent` filters to the results.
@@ -161,6 +173,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - `burn stamps export` backs up attribution tags as JSONL to stdout or a file.
 
+## [2.7.6] - 2026-05-10
+
+- Internal Codex parser and documentation cleanup. No user-facing changes.
+
 ## [2.7.5] - 2026-05-10
 
 - `burn ingest --watch` reacts to file changes. Use `--no-fsevents` to force polling.
@@ -168,6 +184,14 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [2.7.4] - 2026-05-10
 
 - `burn summary` and `burn compare` accept `--no-archive` for compatibility. The flag has no effect.
+
+## [2.7.3] - 2026-05-09
+
+- Internal hotspots aggregation refactor. No user-facing changes.
+
+## [2.7.2] - 2026-05-09
+
+- Release packaging and lockfile updates following the `2.7.1` `burn sessions list` formatting release.
 
 ## [2.7.1] - 2026-05-09
 
@@ -205,8 +229,12 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [2.4.0] - 2026-05-08
 
 - **Breaking CLI change.** Removed `burn run` and the TypeScript fallback. Launch the agent directly and run `burn ingest`. Launchers can call `writePendingStamp()` before starting an agent.
-- Filter summaries with repeatable `--tag key=value` arguments or group by `--group-by-tag <key>`. Node `summary()` accepts `tags` and `groupByTag`.
+- Filter summaries with repeatable `--tag key=value` arguments or group by `--group-by-tag <key>` in the native CLI. Node `summary()` accepts `tags` and `groupByTag`.
 - Node adds `computeCompareExcluded()`, accepts numeric search limits and removes the unused `onLog` option from read types.
+
+## [2.3.0] - 2026-05-08
+
+- Added `--tag` and `--by-tag` filtering to the TypeScript fallback `burn summary` CLI, and kept Rust workspace crate versions synchronized with npm releases.
 
 ## [2.2.0] - 2026-05-07
 
@@ -237,6 +265,14 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [1.7.0] - 2026-05-02
 
 - `burn hotspots --patterns tool-call-pattern` identifies repeated calls that could be combined. Node hotspots also flag oversized output and unused tools.
+
+## [1.6.2] - 2026-05-02
+
+- Synchronized release across all packages (`relayburn`, `@relayburn/sdk`, `@relayburn/mcp`, `@relayburn/cli`, `@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) after integrating `@relayburn/sdk` into the monorepo release pipeline.
+
+## [1.6.0] - 2026-05-02
+
+- Partial npm release (`@relayburn/reader`, `@relayburn/ledger`, `@relayburn/analyze`, `@relayburn/mcp` and `@relayburn/cli`) after merging `@relayburn/sdk` into the monorepo; `relayburn` and `@relayburn/sdk` caught up in `1.6.2`.
 
 ## [1.5.0] - 2026-05-02
 
@@ -335,6 +371,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - Plans flag incomplete token data. Waste reports show how many turns each detector could analyze.
 
+## [0.32.0] - 2026-04-27
+
+- Partial npm release (`@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) adding archive-backed rolling-window usage queries for `burn plans`; CLI and MCP followed in `0.33.0`.
+
 ## [0.31.0] - 2026-04-27
 
 - Summary and comparison queries use the local archive by default. Pass `--no-archive` to read the ledger directly.
@@ -424,6 +464,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 - `burn mcp-server` lets agents query their own session costs and quota over stdio.
 - Burn recognizes models routed through Synthetic when attributing costs.
 
+## [0.12.0] - 2026-04-25
+
+- Partial npm release (`@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) adding Synthetic provider reattribution; CLI and MCP followed in `0.13.1`.
+
 ## [0.11.0] - 2026-04-25
 
 - `burn plans` tracks monthly quotas, spending projections and reset dates.
@@ -449,13 +493,21 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - `burn summary --quality` reports session outcomes, one-shot edits and retries. Waste detectors flag retry loops, repeated failures, compaction losses and reverted edits.
 
+## [0.5.0] - 2026-04-24
+
+- Changelog maintenance release. No functional changes from `0.4.0`.
+
 ## [0.4.0] - 2026-04-23
 
 - `burn waste` attributes spend to tools, files, Bash commands and subagents.
 
-## [0.2.1] - 2026-04-23
+## [0.3.0] - 2026-04-23
 
 - `burn context` estimates the cost of `CLAUDE.md` and `AGENTS.md`. `burn context advise` suggests edits without changing files.
+
+## [0.2.1] - 2026-04-23
+
+- Tagged release of `burn context` and `burn context advise` published from the same commit as `0.3.0` before git package versions were synced to `0.3.0`.
 
 ## [0.2.0] - 2026-04-23
 
