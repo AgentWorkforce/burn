@@ -1,6 +1,6 @@
 {
   "name": "@relayburn/sdk",
-  "version": "5.0.0-next.0",
+  "version": "5.0.0-next.1",
   "description": "Track token usage and estimated costs for coding agents in Node.js with Burn’s native Rust SDK.",
   "license": "Apache-2.0",
   "type": "module",
@@ -45,10 +45,10 @@
     ]
   },
   "optionalDependencies": {
-    "@relayburn/sdk-darwin-arm64": "5.0.0-next.0",
-    "@relayburn/sdk-darwin-x64": "5.0.0-next.0",
-    "@relayburn/sdk-linux-arm64-gnu": "5.0.0-next.0",
-    "@relayburn/sdk-linux-x64-gnu": "5.0.0-next.0"
+    "@relayburn/sdk-darwin-arm64": "5.0.0-next.1",
+    "@relayburn/sdk-darwin-x64": "5.0.0-next.1",
+    "@relayburn/sdk-linux-arm64-gnu": "5.0.0-next.1",
+    "@relayburn/sdk-linux-x64-gnu": "5.0.0-next.1"
   },
   "devDependencies": {
     "@napi-rs/cli": "^2.18.4",
