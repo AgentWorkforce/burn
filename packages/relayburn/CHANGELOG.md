@@ -1,6 +1,6 @@
 # Changelog
 
-Changes to the `burn` command installed by `relayburn`. Every published `relayburn` release is listed below, including synchronized lockstep releases.
+Changes to the `burn` command installed by `relayburn`. Versions with no changes to this package are omitted.
 
 ## [Unreleased]
 
@@ -41,10 +41,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 - Comparison costs round consistently at decimal ties. Fidelity summaries emit JSON keys in a stable order.
 - Re-import older sessions if their subagent trees lack a root event.
 
-## [3.4.1] - 2026-06-21
-
-- Synchronized lockstep release (internal SDK refactoring and macOS app updates; no CLI changes).
-
 ## [3.4.0] - 2026-06-20
 
 - `burn summary` and `burn compare` accept `--bucket` to split a time window into intervals. For example, `--bucket 5m` uses five-minute intervals.
@@ -60,10 +56,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 ## [3.2.1] - 2026-06-09
 
 - Cost reports recognize Claude Fable 5.
-
-## [3.2.0] - 2026-06-03
-
-- Synchronized lockstep release (Node SDK `hotspots` fix; no CLI changes).
 
 ## [3.1.2] - 2026-06-03
 
@@ -84,14 +76,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 - `burn summary` reports stop reasons and paired or orphaned Claude subagents. `burn hotspots --rank-by bytes` ranks tools by raw output size.
 - Claude imports recover missing usage in multi-block messages and avoid counting background task notifications as prompts. Claude hooks read only the named transcript. One-shot and watch imports accept `--quiet`.
 
-## [2.10.2] - 2026-05-25
-
-- Internal pending-stamp JSON and UUID refactor; no CLI changes.
-
-## [2.10.1] - 2026-05-24
-
-- Internal Rust SDK dead-code cleanup; no CLI changes.
-
 ## [2.10.0] - 2026-05-24
 
 - `burn hotspots` reports cost and tokens by MCP server. JSON includes `mcpServers`.
@@ -107,10 +91,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 ## [2.8.6] - 2026-05-12
 
 - `--since` honors ISO offsets and includes matching turns in the cutoff second.
-
-## [2.8.5] - 2026-05-12
-
-- Synchronized lockstep release (Rust SDK ingest became synchronous; no CLI changes).
 
 ## [2.8.4] - 2026-05-12
 
@@ -132,10 +112,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 
 - `burn stamps export` backs up attribution tags as JSONL to stdout or a file.
 
-## [2.7.6] - 2026-05-10
-
-- Internal Codex parser and documentation cleanup; no CLI changes.
-
 ## [2.7.5] - 2026-05-10
 
 - `burn ingest --watch` reacts to file changes. Use `--no-fsevents` to force polling.
@@ -143,14 +119,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 ## [2.7.4] - 2026-05-10
 
 - `burn summary` and `burn compare` accept `--no-archive` for compatibility. It has no effect.
-
-## [2.7.3] - 2026-05-09
-
-- Internal hotspots aggregation refactor; no CLI changes.
-
-## [2.7.2] - 2026-05-09
-
-- Release packaging and lockfile updates following the `2.7.1` `burn sessions list` formatting release.
 
 ## [2.7.1] - 2026-05-09
 
@@ -195,22 +163,10 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 
 - The native CLI restores summaries by tool, subagent and relationship, plus quality metrics and workflow and provider filters.
 
-## [2.1.0] - 2026-05-07
-
-- Synchronized lockstep release (SDK replacement-savings reporting; no CLI changes).
-
 ## [2.0.0] - 2026-05-07
 
 - `relayburn` prefers a prebuilt native binary for macOS and glibc Linux on arm64 and x64, with a TypeScript fallback.
 - The native CLI stores its SQLite ledger in `~/.agentworkforce/burn` by default. Set `RELAYBURN_HOME` to select another directory.
-
-## [1.10.0] - 2026-05-03
-
-- Synchronized lockstep release (Node SDK `hotspots()` tagged union; no CLI changes).
-
-## [1.9.0] - 2026-05-03
-
-- Synchronized lockstep release (Node SDK expansion and `@relayburn/ingest`; no CLI changes).
 
 ## [1.8.0] - 2026-05-02
 
@@ -219,10 +175,6 @@ Changes to the `burn` command installed by `relayburn`. Every published `relaybu
 ## [1.7.0] - 2026-05-02
 
 - `burn hotspots --patterns tool-call-pattern` identifies repeated calls that could be combined.
-
-## [1.6.2] - 2026-05-02
-
-- Synchronized release across all packages after integrating `@relayburn/sdk` into the monorepo release pipeline.
 
 ## [1.5.0] - 2026-05-02
 

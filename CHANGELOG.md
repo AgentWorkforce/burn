@@ -1,6 +1,6 @@
 # Changelog
 
-Burn and Rust SDK release notes. Every published release is listed below, including maintenance and partial-package releases. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs.
+Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs. Versions with no functional changes are omitted.
 
 ## [Unreleased]
 
@@ -124,14 +124,6 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 - Claude imports recover usage from multi-block messages, associate late replies with the original prompt, count a slash command once and exclude background task notifications from user prompts.
 - Claude hooks import only the named transcript. One-shot and watch imports accept `--quiet`.
 
-## [2.10.2] - 2026-05-25
-
-- Internal refactor of pending-stamp JSON serialization and UUID generation. No user-facing changes.
-
-## [2.10.1] - 2026-05-24
-
-- Internal Rust SDK dead-code cleanup. No user-facing changes.
-
 ## [2.10.0] - 2026-05-24
 
 - `burn hotspots` and Node `hotspots()` group MCP tool costs and tokens by server in `mcpServers`.
@@ -173,10 +165,6 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - `burn stamps export` backs up attribution tags as JSONL to stdout or a file.
 
-## [2.7.6] - 2026-05-10
-
-- Internal Codex parser and documentation cleanup. No user-facing changes.
-
 ## [2.7.5] - 2026-05-10
 
 - `burn ingest --watch` reacts to file changes. Use `--no-fsevents` to force polling.
@@ -184,14 +172,6 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [2.7.4] - 2026-05-10
 
 - `burn summary` and `burn compare` accept `--no-archive` for compatibility. The flag has no effect.
-
-## [2.7.3] - 2026-05-09
-
-- Internal hotspots aggregation refactor. No user-facing changes.
-
-## [2.7.2] - 2026-05-09
-
-- Release packaging and lockfile updates following the `2.7.1` `burn sessions list` formatting release.
 
 ## [2.7.1] - 2026-05-09
 
@@ -265,14 +245,6 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [1.7.0] - 2026-05-02
 
 - `burn hotspots --patterns tool-call-pattern` identifies repeated calls that could be combined. Node hotspots also flag oversized output and unused tools.
-
-## [1.6.2] - 2026-05-02
-
-- Synchronized release across all packages (`relayburn`, `@relayburn/sdk`, `@relayburn/mcp`, `@relayburn/cli`, `@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) after integrating `@relayburn/sdk` into the monorepo release pipeline.
-
-## [1.6.0] - 2026-05-02
-
-- Partial npm release (`@relayburn/reader`, `@relayburn/ledger`, `@relayburn/analyze`, `@relayburn/mcp` and `@relayburn/cli`) after merging `@relayburn/sdk` into the monorepo; `relayburn` and `@relayburn/sdk` caught up in `1.6.2`.
 
 ## [1.5.0] - 2026-05-02
 
@@ -492,10 +464,6 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [0.6.0] - 2026-04-24
 
 - `burn summary --quality` reports session outcomes, one-shot edits and retries. Waste detectors flag retry loops, repeated failures, compaction losses and reverted edits.
-
-## [0.5.0] - 2026-04-24
-
-- Changelog maintenance release. No functional changes from `0.4.0`.
 
 ## [0.4.0] - 2026-04-23
 
