@@ -153,11 +153,11 @@ Changes to the `burn` command installed by `relayburn`. Versions with no changes
 ## [2.4.0] - 2026-05-08
 
 - **Breaking change.** Removed `burn run` and the TypeScript fallback. Install the native package for your platform, launch the agent directly and run `burn ingest`.
-- Filter summaries with repeatable `--tag key=value` arguments or group them by `--group-by-tag <key>` in the native CLI.
+- Filter summaries with repeatable `--tag key=value` arguments or group them by `--group-by-tag <key>`.
 
 ## [2.3.0] - 2026-05-08
 
-- Added `--tag` and `--by-tag` filtering to the TypeScript fallback `burn summary` command, and synchronized native binary versions with npm releases.
+- Prebuilt native `burn` binaries now report the matching release version in `burn --version` instead of the preceding workspace version.
 
 ## [2.2.0] - 2026-05-07
 

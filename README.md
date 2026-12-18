@@ -18,7 +18,7 @@
 
 - **Passive and local:** Burn reads existing agent session files on your machine (via [relayhistory](https://github.com/AgentWorkforce/relayhistory) in 5.x) into local SQLite databases under `~/.agentworkforce/burn` (`burn.sqlite` and `content.sqlite`). It does not proxy API traffic, wrap agent processes, or upload session data.
 - **Read-only on your repository:** Diagnostics and trim recommendations never modify your instruction files, agent configs, or source transcripts.
-- **Explicit pricing and privacy controls:** Costs are estimated from recorded token counts and a bundled [models.dev](https://models.dev) tariff table (overridable with a local `models.dev.json`) and can differ from subscription or negotiated bills. Models without a rate are flagged explicitly (`unpricedModels` / `null` cost) rather than silently counted as `$0`. Prompts and responses are stored locally by default for search and findings; set `RELAYBURN_CONTENT_STORE=off` to opt out. See [local data](docs/repository-guide.md#local-data) and [pricing](docs/repository-guide.md#pricing).
+- **Explicit pricing and privacy controls:** Costs are estimated from recorded token counts and a bundled [models.dev](https://models.dev) tariff table (overridable with a local `models.dev.json`) and can differ from subscription or negotiated bills. Models without a rate are flagged explicitly (`unpricedModels` / `null` cost) rather than silently counted as `$0`. Prompts and responses are stored locally in `content.sqlite` by default for search and findings. Setting `RELAYBURN_CONTENT_STORE=off` skips writing new text to `content.sqlite`, while previously stored content, tool targets in `burn.sqlite` (such as Bash commands), source agent logs, and the separate 5.x relayhistory store remain in place. See [local data](docs/repository-guide.md#local-data) and [pricing](docs/repository-guide.md#pricing).
 
 ## Quick start
 
@@ -33,7 +33,7 @@ burn hotspots --findings
 1. `burn summary --ingest` imports saved sessions into the local ledger and reports tokens and estimated cost by model.
 2. `burn hotspots --findings` scans imported sessions for actionable waste (for example, in [this sample session](tests/fixtures/claude/oversized-bash-output.jsonl), Burn flags a single `cat huge.log` call that returned about 20,000 tokens).
 
-Reports read the last import by default. Pass `--ingest` to refresh before a query, run `burn ingest` on demand, or keep `burn ingest --watch` running for continuous updates. [No results?](docs/repository-guide.md#troubleshooting)
+Reports read the last import by default. Pass `--ingest` to `burn summary` or `burn hotspots` to refresh before querying; for other reports (including `burn compare`), run `burn ingest` first, or keep `burn ingest --watch` running for continuous updates. [No results?](docs/repository-guide.md#troubleshooting)
 
 | Question | Command |
 | --- | --- |
@@ -61,7 +61,8 @@ You can also install the CLI via Cargo (`cargo install relayburn-cli --locked`).
 | **CLI** | [`relayburn`](packages/relayburn/README.md) (`relayburn-cli`) | Terminal reports, JSON exports, continuous ingest, and built-in `burn mcp-server`. |
 | **Node.js SDK** | [`@relayburn/sdk`](packages/sdk-node/README.md) | Direct native bindings to Burn’s Rust engine without spawning the CLI. |
 | **Rust SDK** | [`relayburn-sdk`](docs/repository-guide.md#rust-sdk) | Embedded ingestion, querying, session measurement/analysis, and stamping in Rust apps. |
-| **MCP server** | [`burn mcp-server`](docs/repository-guide.md#burn-mcp-server) / [`@relayburn/mcp`](packages/mcp/README.md) | Read-only stdio MCP tools (`burn__sessionCost`, `burn__summary`, `burn__hotspots`, `burn__overhead`, `burn__overheadTrim`, `burn__compare`, `burn__fingerprint`, and `burn__analyzeSession` in 5.x). |
+| **Built-in MCP server** | [`burn mcp-server`](docs/repository-guide.md#burn-mcp-server) | Read-only stdio server with 7 tools in 4.1 (`burn__sessionCost`, `burn__fingerprint`, `burn__summary`, `burn__hotspots`, `burn__overhead`, `burn__overheadTrim`, `burn__compare`), plus `burn__analyzeSession` in 5.x. |
+| **Node.js MCP package** | [`@relayburn/mcp`](packages/mcp/README.md) | Embeddable stdio tool factories for custom Node servers: `burn__sessionCost` and `burn__fingerprint` in 4.1, plus 5 more (`summary`, `hotspots`, `overhead`, `overheadTrim`, `compare`) in 5.x preview (`@next`). Does not include `burn__analyzeSession`. |
 
 Example using `@relayburn/sdk` (`npm install @relayburn/sdk`):
 

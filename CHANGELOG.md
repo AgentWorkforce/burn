@@ -209,12 +209,12 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 ## [2.4.0] - 2026-05-08
 
 - **Breaking CLI change.** Removed `burn run` and the TypeScript fallback. Launch the agent directly and run `burn ingest`. Launchers can call `writePendingStamp()` before starting an agent.
-- Filter summaries with repeatable `--tag key=value` arguments or group by `--group-by-tag <key>` in the native CLI. Node `summary()` accepts `tags` and `groupByTag`.
+- Filter summaries with repeatable `--tag key=value` arguments or group by `--group-by-tag <key>`. Node `summary()` accepts `tags` and `groupByTag`.
 - Node adds `computeCompareExcluded()`, accepts numeric search limits and removes the unused `onLog` option from read types.
 
 ## [2.3.0] - 2026-05-08
 
-- Added `--tag` and `--by-tag` filtering to the TypeScript fallback `burn summary` CLI, and kept Rust workspace crate versions synchronized with npm releases.
+- Prebuilt native `burn` binaries now report the matching release version in `burn --version` instead of the preceding workspace version.
 
 ## [2.2.0] - 2026-05-07
 

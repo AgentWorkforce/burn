@@ -68,7 +68,7 @@ Node tools in `@relayburn/mcp`. The [CLI server](https://github.com/AgentWorkfor
 
 ## [0.13.1] - 2026-04-25
 
-- Fixed percentage normalization in quota forecasts and inherited Synthetic provider reattribution from `@relayburn/analyze`.
+- Session cost queries recognize models routed through Synthetic via `@relayburn/analyze`.
 
 ## [0.11.0] - 2026-04-25
 
