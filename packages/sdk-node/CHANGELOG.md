@@ -1,6 +1,6 @@
 # Changelog
 
-Public API and behavior changes in `@relayburn/sdk`. Versions with no user-facing changes are omitted.
+Public API and behavior changes in `@relayburn/sdk`.
 
 ## [Unreleased]
 
@@ -46,6 +46,10 @@ Public API and behavior changes in `@relayburn/sdk`. Versions with no user-facin
 
 - `compare()` rounds costs consistently at decimal ties. Fidelity summaries return keys in a stable order.
 
+## [3.3.0] - 2026-06-17
+
+- Date-filtered ledger queries run faster on large histories, and multi-session tool attribution batches turn lookups.
+
 ## [3.2.1] - 2026-06-09
 
 - Cost reports recognize Claude Fable 5.
@@ -74,9 +78,29 @@ Public API and behavior changes in `@relayburn/sdk`. Versions with no user-facin
 
 - ES module users can call `writeStamp()` with a known `sessionId` or `messageId` to attach tags directly.
 
+## [2.8.7] - 2026-05-21
+
+- Hotspots, overhead and quality queries use less memory on long histories.
+
 ## [2.8.6] - 2026-05-12
 
 - `since` filters respect ISO time zone offsets and include matching turns in the cutoff second.
+
+## [2.8.4] - 2026-05-12
+
+- Session parsing and content hashing allocate less memory, and Claude session parsing shares the incremental reader path.
+
+## [2.8.1] - 2026-05-11
+
+- Filtered ledger queries push predicates into SQL and run faster on large histories.
+
+## [2.6.1] - 2026-05-09
+
+- Cost reports price `codex-auto-review` at the GPT-5.2 Codex rate.
+
+## [2.5.1] - 2026-05-08
+
+- Cost reports recognize GPT-5.5, and pricing snapshot lookups are cached in the native binding.
 
 ## [2.5.0] - 2026-05-08
 
@@ -106,6 +130,10 @@ Public API and behavior changes in `@relayburn/sdk`. Versions with no user-facin
 
 - `compare()` compares models by activity. `sessionCost()` totals one session. `overhead()` and `overheadTrim()` estimate instruction costs and potential savings.
 - `summary()` includes `turnCount`. Summary and overhead queries accept a relative range or ISO timestamp for `since`.
+
+## [1.8.0] - 2026-05-02
+
+- Recognizes `_meta.replaces` and `_meta.collapsedCalls` on tool results to track replacement-tool savings.
 
 ## [1.7.0] - 2026-05-02
 

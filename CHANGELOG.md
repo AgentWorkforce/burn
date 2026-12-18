@@ -1,6 +1,6 @@
 # Changelog
 
-Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs. Versions with no user-facing changes are omitted.
+Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs.
 
 ## [Unreleased]
 
@@ -145,6 +145,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - **Breaking Rust change.** Ingest functions are synchronous. Remove `.await` and use a blocking worker in async applications. The SDK also removed `run_ingest_tick`.
 
+## [2.8.4] - 2026-05-12
+
+- Session parsing and content hashing allocate less memory, and Claude session parsing now shares the incremental reader path.
+
 ## [2.8.3] - 2026-05-11
 
 - `burn compare` now applies `--provider`, `--workflow` and `--agent` filters to the results.
@@ -207,6 +211,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 - **Breaking CLI change.** Removed `burn run` and the TypeScript fallback. Launch the agent directly and run `burn ingest`. Launchers can call `writePendingStamp()` before starting an agent.
 - Filter summaries with repeatable `--tag key=value` arguments or group by `--group-by-tag <key>`. Node `summary()` accepts `tags` and `groupByTag`.
 - Node adds `computeCompareExcluded()`, accepts numeric search limits and removes the unused `onLog` option from read types.
+
+## [2.3.0] - 2026-05-08
+
+- Prebuilt native `burn` binaries now report the matching release version in `burn --version` instead of the preceding workspace version.
 
 ## [2.2.0] - 2026-05-07
 
@@ -335,6 +343,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - Plans flag incomplete token data. Waste reports show how many turns each detector could analyze.
 
+## [0.32.0] - 2026-04-27
+
+- Partial npm release (`@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) adding archive-backed rolling-window usage queries for `burn plans`; CLI and MCP followed in `0.33.0`.
+
 ## [0.31.0] - 2026-04-27
 
 - Summary and comparison queries use the local archive by default. Pass `--no-archive` to read the ledger directly.
@@ -424,6 +436,10 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 - `burn mcp-server` lets agents query their own session costs and quota over stdio.
 - Burn recognizes models routed through Synthetic when attributing costs.
 
+## [0.12.0] - 2026-04-25
+
+- Partial npm release (`@relayburn/reader`, `@relayburn/ledger` and `@relayburn/analyze`) adding Synthetic provider reattribution; CLI and MCP followed in `0.13.1`.
+
 ## [0.11.0] - 2026-04-25
 
 - `burn plans` tracks monthly quotas, spending projections and reset dates.
@@ -453,9 +469,13 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 - `burn waste` attributes spend to tools, files, Bash commands and subagents.
 
-## [0.2.1] - 2026-04-23
+## [0.3.0] - 2026-04-23
 
 - `burn context` estimates the cost of `CLAUDE.md` and `AGENTS.md`. `burn context advise` suggests edits without changing files.
+
+## [0.2.1] - 2026-04-23
+
+- Tagged release of `burn context` and `burn context advise` published from the same commit as `0.3.0` before git package versions were synced to `0.3.0`.
 
 ## [0.2.0] - 2026-04-23
 

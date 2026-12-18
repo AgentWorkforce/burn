@@ -1,6 +1,6 @@
 # Changelog
 
-Changes to the `burn` command installed by `relayburn`. Versions with no user-facing changes are omitted.
+Changes to the `burn` command installed by `relayburn`.
 
 ## [Unreleased]
 
@@ -92,6 +92,10 @@ Changes to the `burn` command installed by `relayburn`. Versions with no user-fa
 
 - `--since` honors ISO offsets and includes matching turns in the cutoff second.
 
+## [2.8.4] - 2026-05-12
+
+- Session parsing and content hashing allocate less memory, and Claude session parsing shares the incremental reader path.
+
 ## [2.8.3] - 2026-05-11
 
 - `burn compare` now applies `--provider`, `--workflow` and `--agent` to the results.
@@ -150,6 +154,10 @@ Changes to the `burn` command installed by `relayburn`. Versions with no user-fa
 
 - **Breaking change.** Removed `burn run` and the TypeScript fallback. Install the native package for your platform, launch the agent directly and run `burn ingest`.
 - Filter summaries with repeatable `--tag key=value` arguments or group them by `--group-by-tag <key>`.
+
+## [2.3.0] - 2026-05-08
+
+- Prebuilt native `burn` binaries now report the matching release version in `burn --version` instead of the preceding workspace version.
 
 ## [2.2.0] - 2026-05-07
 
