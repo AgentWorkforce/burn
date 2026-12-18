@@ -1,6 +1,6 @@
 # Changelog
 
-Node tools in `@relayburn/mcp`. The [CLI server](https://github.com/AgentWorkforce/burn/blob/main/packages/relayburn/CHANGELOG.md) ships separately. Versions with no changes to this package are omitted.
+Node tools in `@relayburn/mcp`. The [CLI server](https://github.com/AgentWorkforce/burn/blob/main/packages/relayburn/CHANGELOG.md) ships separately.
 
 ## [Unreleased]
 

@@ -1,6 +1,6 @@
 # Changelog
 
-Public API and behavior changes in `@relayburn/sdk`. Versions with no changes to this package are omitted.
+Public API and behavior changes in `@relayburn/sdk`.
 
 ## [Unreleased]
 

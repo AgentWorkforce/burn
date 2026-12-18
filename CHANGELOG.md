@@ -1,6 +1,6 @@
 # Changelog
 
-Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs. Versions with no functional changes are omitted.
+Burn and Rust SDK release notes. See also the [CLI](packages/relayburn/CHANGELOG.md), [Node SDK](packages/sdk-node/CHANGELOG.md) and [MCP](packages/mcp/CHANGELOG.md) changelogs.
 
 ## [Unreleased]
 

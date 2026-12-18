@@ -1,6 +1,6 @@
 # Changelog
 
-Changes to the `burn` command installed by `relayburn`. Versions with no changes to this package are omitted.
+Changes to the `burn` command installed by `relayburn`.
 
 ## [Unreleased]
 
