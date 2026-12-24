@@ -23,7 +23,7 @@ Upgrading from 4.x? Start with the [Burn 5 migration guide](https://github.com/A
 
 ### Integrations
 
-- Rust integrations can test a newer relayhistory SQLite 0.41 dependency through an explicit ai-hist substitution. The normal ai-hist 0.65 pin continues to use SQLite 0.32.
+- Rust integrations can test a newer relayhistory rusqlite 0.41.1 dependency through an explicit ai-hist substitution. The normal ai-hist 0.65 pin continues to use rusqlite 0.32.1.
 
 - Node summaries return unpriced usage and stop reasons. CommonJS now exports `priceUsage()` and `writeStamp()`.
 - Both MCP servers reject malformed session and fingerprint filters. The CLI server preserves null request IDs and keeps transport errors off stdout.
