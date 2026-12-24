@@ -17,4 +17,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+# ai-hist's native links constraint chooses one SQLite ABI. Parity and CLI
+# checks establish compatibility at 0.32.1 and 0.41.1, not links alone. This
+# bounded range also admits intermediate versions that have not been verified.
+# The normal ai-hist 0.65 pin stays on 0.32; testing 0.41 needs an explicit
+# ai-hist substitution until a deliberate history dependency upgrade.
+rusqlite = { version = ">=0.32, <0.42", features = ["bundled"] }
