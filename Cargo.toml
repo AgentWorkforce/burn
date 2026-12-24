@@ -17,4 +17,7 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util
 anyhow = "1"
 thiserror = "2"
 clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.32", features = ["bundled"] }
+# ai-hist selects the compatible SQLite ABI through its native links constraint.
+# Support its current 0.32 dependency and the verified 0.41 upgrade without
+# forcing existing ai-hist consumers onto an unpublished release.
+rusqlite = { version = ">=0.32, <0.42", features = ["bundled"] }
