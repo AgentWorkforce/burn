@@ -24,17 +24,17 @@ importers:
   packages/relayburn:
     optionalDependencies:
       '@relayburn/cli-darwin-arm64':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/cli-darwin-x64':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/cli-linux-arm64-gnu':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/cli-linux-x64-gnu':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
 
   packages/sdk-node:
     devDependencies:
@@ -46,17 +46,17 @@ importers:
         version: 0.25.12
     optionalDependencies:
       '@relayburn/sdk-darwin-arm64':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/sdk-darwin-x64':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/sdk-linux-arm64-gnu':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
       '@relayburn/sdk-linux-x64-gnu':
-        specifier: 5.0.0-next.0
-        version: 5.0.0-next.0
+        specifier: 5.0.0-next.1
+        version: 5.0.0-next.1
 
 packages:
 
@@ -221,54 +221,54 @@ packages:
     engines: {node: '>= 10'}
     hasBin: true
 
-  '@relayburn/cli-darwin-arm64@5.0.0-next.0':
-    resolution: {integrity: sha512-kaBcUMHfbze2VrCmaRQiaqAC/oH2IoNkThoY35eDM51BvIu4LO+kci2fKleMx2fRwFrvHm4sMJcPq09ZJG5AlQ==}
+  '@relayburn/cli-darwin-arm64@5.0.0-next.1':
+    resolution: {integrity: sha512-pP+CaCWn2d567gzaN4AxdxVtx0PNFo98HAxIyczuG2MJI4m1GGeRmBDHsFi7thl3jBLMbPvhTQgWrVV3U0gCvw==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [darwin]
     hasBin: true
 
-  '@relayburn/cli-darwin-x64@5.0.0-next.0':
-    resolution: {integrity: sha512-me8T8cPrgTxCln4KlpVdnVm+t9u9M1QyBXkg/HUA4IVg2hcmyrV+i7ZlRV/lqFRYhshRAREEz3zypl0TWYbPNg==}
+  '@relayburn/cli-darwin-x64@5.0.0-next.1':
+    resolution: {integrity: sha512-P8uqdJlttH4IHDI/1piKgIxlOrg/Qa1dr3sdueLyUgC8zmgyfaGB0qBtoSdExilXq/R58RqaYSthXDiGNkkG7w==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
     hasBin: true
 
-  '@relayburn/cli-linux-arm64-gnu@5.0.0-next.0':
-    resolution: {integrity: sha512-8Us6Q0Lzp4M9/N2IM7qt5W3RWInLSRth0ofOvts79nLmT40rNHx3giu+IoUmFOQgQ6GHNrSI7wCnsiBuEuxJwg==}
+  '@relayburn/cli-linux-arm64-gnu@5.0.0-next.1':
+    resolution: {integrity: sha512-mvjOXTplFNLH+Vk0i7wjARvphfT4LQPlU3v1IQ9/nsGnYkiSK7EZAhJHoV7u3XtXpp0WqZxgoX0/emEguSv5eg==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
     hasBin: true
 
-  '@relayburn/cli-linux-x64-gnu@5.0.0-next.0':
-    resolution: {integrity: sha512-jpplWcsdOua/cD/5yrG3mOeIHxwGjAsKJdTX+j+AIzLDKKuQWYsFNV5rzdwqI/fMCFtrk3CxkWpiZSEcrsEkaA==}
+  '@relayburn/cli-linux-x64-gnu@5.0.0-next.1':
+    resolution: {integrity: sha512-Hd7sJqxXNm44EndAimAImNbY+Dv6nDiAtorpYqC0idCiKCtmyG2aGHFEHcRCgSWGLdgfhqFuRipSfe/VTExN7A==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
     hasBin: true
 
-  '@relayburn/sdk-darwin-arm64@5.0.0-next.0':
-    resolution: {integrity: sha512-3rJkp22A6Iw0uSDD/mbk5BLzSJalOFnrq/YjuZ63SULYiMMbV7Z3tEFdyjow/aw/bOlk0lJH+6ylfk0v4LwSIg==}
+  '@relayburn/sdk-darwin-arm64@5.0.0-next.1':
+    resolution: {integrity: sha512-d0uLi0ZntEWuwXXjCynbs7HY2cug4CHidtFY3h1Go4DL59X6t1QH0sxz/XGZpgn8WE/JiD/2C8qqYrucT5dmWg==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [darwin]
 
-  '@relayburn/sdk-darwin-x64@5.0.0-next.0':
-    resolution: {integrity: sha512-YfTWx7Gfg5Ri4pAZW21zoH9WyQWLHB2fOGq0ut1tsMkWatPcWYF1yS8GEJMiBJZDZcB95F9WSQtlyqCgg7rqVA==}
+  '@relayburn/sdk-darwin-x64@5.0.0-next.1':
+    resolution: {integrity: sha512-D9elzYHGYW4RrEv2y0kiN/aL1es4+nTtSJlhQLAJM7cjNA6Sv7ZNNOoeGWnJPChXJjkv113jCAPKLmkEKDpN6Q==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [darwin]
 
-  '@relayburn/sdk-linux-arm64-gnu@5.0.0-next.0':
-    resolution: {integrity: sha512-/6rXIrdUcCbBmPlC4h4sZCHPnUT4kzWogbgTcZEMzB2esgQxWip6uT4icS71gmp+H+a9H5PDNfJ75eeFVgAbFA==}
+  '@relayburn/sdk-linux-arm64-gnu@5.0.0-next.1':
+    resolution: {integrity: sha512-lL3HjJmC7QBCI/m+hXwu9nH8XitvJwbcl6dP15kqIqo64bUGGBdhWQplFes7wBM7TvFZ+9g8nfKxm4xhC40j/A==}
     engines: {node: '>=22'}
     cpu: [arm64]
     os: [linux]
 
-  '@relayburn/sdk-linux-x64-gnu@5.0.0-next.0':
-    resolution: {integrity: sha512-X/ESH8SSbGpFPOadfO+ekWD1/g0+LDS75XKDiWUvZ/Mzcbd86cX7Tqv8Vavwnyoaim9BfFkgNPKug03m/wXFCQ==}
+  '@relayburn/sdk-linux-x64-gnu@5.0.0-next.1':
+    resolution: {integrity: sha512-mNXo8Ck7MJf8aOQ7vDDlzXxl2nOQRW/UQZjq/cH8A6lXwlPoZ8l0VOEwb0cFr5na0obUZSyC6Wb0pCcYATG8JA==}
     engines: {node: '>=22'}
     cpu: [x64]
     os: [linux]
@@ -371,28 +371,28 @@ snapshots:
 
   '@napi-rs/cli@2.18.4': {}
 
-  '@relayburn/cli-darwin-arm64@5.0.0-next.0':
+  '@relayburn/cli-darwin-arm64@5.0.0-next.1':
     optional: true
 
-  '@relayburn/cli-darwin-x64@5.0.0-next.0':
+  '@relayburn/cli-darwin-x64@5.0.0-next.1':
     optional: true
 
-  '@relayburn/cli-linux-arm64-gnu@5.0.0-next.0':
+  '@relayburn/cli-linux-arm64-gnu@5.0.0-next.1':
     optional: true
 
-  '@relayburn/cli-linux-x64-gnu@5.0.0-next.0':
+  '@relayburn/cli-linux-x64-gnu@5.0.0-next.1':
     optional: true
 
-  '@relayburn/sdk-darwin-arm64@5.0.0-next.0':
+  '@relayburn/sdk-darwin-arm64@5.0.0-next.1':
     optional: true
 
-  '@relayburn/sdk-darwin-x64@5.0.0-next.0':
+  '@relayburn/sdk-darwin-x64@5.0.0-next.1':
     optional: true
 
-  '@relayburn/sdk-linux-arm64-gnu@5.0.0-next.0':
+  '@relayburn/sdk-linux-arm64-gnu@5.0.0-next.1':
     optional: true
 
-  '@relayburn/sdk-linux-x64-gnu@5.0.0-next.0':
+  '@relayburn/sdk-linux-x64-gnu@5.0.0-next.1':
     optional: true
 
   '@types/node@22.19.18':
